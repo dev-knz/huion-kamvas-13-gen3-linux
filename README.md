@@ -6,6 +6,12 @@ hardware running Arch/CachyOS with Hyprland and niri on Wayland.
 
 > Status: Experimental, tested on real hardware.
 
+<p align="center">
+  <img src="img/print.png" alt="kamvas-bridge desktop configuration panel" width="760" />
+  <br />
+  <em>Optional PySide6 desktop panel (<code>kamvas-bridge gui</code>) for buttons, dial modes, display mapping, and live diagnostics.</em>
+</p>
+
 ## Project note
 
 This project was created to solve a real compatibility issue I encountered while
