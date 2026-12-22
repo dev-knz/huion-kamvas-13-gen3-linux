@@ -104,10 +104,10 @@ class KamvasTabletWidget(QWidget):
             y = start_y + index * (btn_h + gap)
             buttons[f"BTN_{index}"] = QRectF(btn_x, y, btn_w, btn_h)
 
-        # Two dials centered in Column 2 with clear separation between ring and center button.
+        # Two dials centered in Column 2 with clean separation between ring and center button.
         cx = dial_col_left + dial_col_w / 2.0
         dial_outer_r = min(dial_col_w * 0.46, body.height() * 0.155)
-        dial_inner_r = dial_outer_r * 0.48
+        dial_inner_r = dial_outer_r * 0.46
         top_center = QPointF(cx, body.top() + body.height() * 0.27)
         bottom_center = QPointF(cx, body.top() + body.height() * 0.70)
 
@@ -228,7 +228,7 @@ class KamvasTabletWidget(QWidget):
             painter.setPen(QColor("#FFFFFF") if selected else QColor(p.tablet_btn_text))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, name.replace("BTN_", "B"))
 
-        # Dials (outer rotating ring with subtle knurled ticks) + inner center button (B5/B6)
+        # Dials (smooth anti-aliased outer ring + subtle rim dots) and inner center button (B5/B6)
         for dial_name, center_btn, tag in (
             ("top_dial", "BTN_5", "Top Dial"),
             ("bottom_dial", "BTN_6", "Bottom Dial"),
@@ -237,34 +237,39 @@ class KamvasTabletWidget(QWidget):
             ring_selected = dial_name == self._selected
             ring_fill = self._fill_color(dial_name, p.tablet_ring, p.accent)
             ring_border = QColor(p.accent) if ring_selected else QColor(p.tablet_ring_border)
-            painter.setPen(QPen(ring_border, 2.2 if ring_selected else 1.8))
+            painter.setPen(QPen(ring_border, 2.0 if ring_selected else 1.5))
             painter.setBrush(QBrush(ring_fill))
             painter.drawEllipse(center, outer_r, outer_r)
 
-            # Subtle radial tick marks on the rotating ring to distinguish turn vs center press.
-            tick_color = QColor("#FFFFFF") if ring_selected else QColor(p.tablet_ring_ticks)
-            painter.setPen(QPen(tick_color, 1.2))
-            tick_r1 = inner_r + 3.0
-            tick_r2 = outer_r - 3.0
-            if tick_r2 > tick_r1:
-                for step in range(12):
-                    angle = step * (math.tau / 12.0)
-                    p1 = QPointF(
-                        center.x() + math.cos(angle) * tick_r1,
-                        center.y() + math.sin(angle) * tick_r1,
+            # Subtle recessed groove circle between outer ring and center button.
+            groove_color = QColor("#FFFFFF") if ring_selected else QColor(p.tablet_ring_border)
+            groove_color.setAlpha(65 if ring_selected else 45)
+            painter.setPen(QPen(groove_color, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            groove_r = inner_r + (outer_r - inner_r) * 0.52
+            painter.drawEllipse(center, groove_r, groove_r)
+
+            # 8 tiny low-opacity dots near the outer rim to subtly suggest rotation.
+            dot_color = QColor("#FFFFFF") if ring_selected else QColor(p.tablet_ring_border)
+            dot_color.setAlpha(110 if ring_selected else 75)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(dot_color))
+            dot_orbit = outer_r - 4.0
+            if dot_orbit > inner_r + 3.0:
+                for step in range(8):
+                    angle = step * (math.tau / 8.0)
+                    dot_pos = QPointF(
+                        center.x() + math.cos(angle) * dot_orbit,
+                        center.y() + math.sin(angle) * dot_orbit,
                     )
-                    p2 = QPointF(
-                        center.x() + math.cos(angle) * tick_r2,
-                        center.y() + math.sin(angle) * tick_r2,
-                    )
-                    painter.drawLine(p1, p2)
+                    painter.drawEllipse(dot_pos, 1.1, 1.1)
 
             center_selected = center_btn == self._selected
             center_fill = self._fill_color(center_btn, p.tablet_center, p.accent)
             center_border = (
                 QColor(p.accent) if center_selected else QColor(p.tablet_center_border)
             )
-            painter.setPen(QPen(center_border, 2.0 if center_selected else 1.5))
+            painter.setPen(QPen(center_border, 1.8 if center_selected else 1.4))
             painter.setBrush(QBrush(center_fill))
             painter.drawEllipse(center, inner_r, inner_r)
 
@@ -288,7 +293,7 @@ class KamvasTabletWidget(QWidget):
             painter.setFont(label_font)
             label_rect = QRectF(
                 center.x() - outer_r - 12.0,
-                center.y() + outer_r + 3.0,
+                center.y() + outer_r + 4.0,
                 (outer_r + 12.0) * 2.0,
                 15.0,
             )
