@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QSystemTrayIcon,
-    QTabWidget,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -243,6 +243,20 @@ def _sync_combo_to_action(combo: QComboBox, value: str) -> None:
     combo.blockSignals(False)
 
 
+def _make_card(title: str, *, spacing: int = 8) -> tuple[QFrame, QVBoxLayout]:
+    """Create a clean opaque card container with an internal bold header."""
+
+    card = QFrame()
+    card.setObjectName("card")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(14, 12, 14, 12)
+    layout.setSpacing(spacing)
+    heading = QLabel(title)
+    heading.setProperty("role", "cardTitle")
+    layout.addWidget(heading)
+    return card, layout
+
+
 class KamvasMainWindow(QMainWindow):
     """Configuration, display mapping, diagnostics, and read-only pressure panel."""
 
@@ -250,7 +264,7 @@ class KamvasMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("kamvas-bridge — Huion Kamvas 13 Gen 3")
         self.setWindowIcon(build_tray_icon())
-        self.resize(1020, 660)
+        self.resize(1040, 720)
 
         self._quitting = False
         self._theme: ThemeName = load_gui_theme()
@@ -266,24 +280,49 @@ class KamvasMainWindow(QMainWindow):
         self._pressure_thread.pressure_changed.connect(self._on_pressure_changed)
         self._pressure_thread.status_changed.connect(self._on_pressure_status)
 
-        self._tabs = QTabWidget()
-        self._tabs.addTab(self._build_controls_tab(), "Controls && Dials")
-        self._tabs.addTab(self._build_display_tab(), "Display")
-        self._tabs.addTab(self._build_diagnostics_tab(), "Diagnostics && Pressure")
-        self._tabs.currentChanged.connect(self._on_tab_changed)
+        # Unified top header bar: underline QTabBar on left, segmented Light|Dark pill on right.
+        central = QWidget()
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
 
-        # Discrete Light / Dark toggle in the top-right corner of the tab bar.
-        self._theme_btn = QPushButton()
-        self._theme_btn.setProperty("role", "themeToggle")
-        self._theme_btn.setToolTip("Switch between Light and Dark theme")
-        self._theme_btn.clicked.connect(self._toggle_theme)
-        corner_wrap = QWidget()
-        corner_layout = QHBoxLayout(corner_wrap)
-        corner_layout.setContentsMargins(0, 0, 4, 2)
-        corner_layout.addWidget(self._theme_btn)
-        self._tabs.setCornerWidget(corner_wrap, Qt.Corner.TopRightCorner)
+        header = QFrame()
+        header.setObjectName("topHeader")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(16, 4, 16, 0)
+        header_layout.setSpacing(12)
 
-        self.setCentralWidget(self._tabs)
+        self._tab_bar = QTabBar()
+        self._tab_bar.setObjectName("navTabs")
+        self._tab_bar.setDrawBase(False)
+        self._tab_bar.setExpanding(False)
+        self._tab_bar.addTab("Controls && Dials")
+        self._tab_bar.addTab("Display")
+        self._tab_bar.addTab("Diagnostics && Pressure")
+        self._tab_bar.currentChanged.connect(self._on_tab_changed)
+        header_layout.addWidget(self._tab_bar)
+        header_layout.addStretch(1)
+
+        seg_frame = QFrame()
+        seg_frame.setObjectName("themeSegment")
+        seg_layout = QHBoxLayout(seg_frame)
+        seg_layout.setContentsMargins(2, 2, 2, 2)
+        seg_layout.setSpacing(2)
+        self._light_btn = QPushButton("Light")
+        self._light_btn.clicked.connect(lambda: self._apply_theme("light", persist=True))
+        self._dark_btn = QPushButton("Dark")
+        self._dark_btn.clicked.connect(lambda: self._apply_theme("dark", persist=True))
+        seg_layout.addWidget(self._light_btn)
+        seg_layout.addWidget(self._dark_btn)
+        header_layout.addWidget(seg_frame, alignment=Qt.AlignmentFlag.AlignVCenter)
+        central_layout.addWidget(header)
+
+        self._pages = QStackedWidget()
+        self._pages.addWidget(self._build_controls_tab())
+        self._pages.addWidget(self._build_display_tab())
+        self._pages.addWidget(self._build_diagnostics_tab())
+        central_layout.addWidget(self._pages, 1)
+        self.setCentralWidget(central)
 
         self._tray: KamvasTrayIcon | None = None
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -306,6 +345,7 @@ class KamvasMainWindow(QMainWindow):
         self._refresh_monitors()
         self._refresh_diagnostics()
         self._refresh_live_state()
+        self.statusBar().setSizeGripEnabled(False)
         self.statusBar().showMessage(f"Config: {self._config_path}")
 
     def _load_initial_config(self) -> tuple[EditableConfig, object]:
@@ -330,26 +370,31 @@ class KamvasMainWindow(QMainWindow):
         else:
             self.setStyleSheet(qss)
         self._tablet.set_theme(theme)
-        self._theme_btn.setText("Theme: Dark" if theme == "dark" else "Theme: Light")
+        self._light_btn.setProperty(
+            "role", "segActive" if theme == "light" else "segInactive"
+        )
+        self._dark_btn.setProperty(
+            "role", "segActive" if theme == "dark" else "segInactive"
+        )
+        for btn in (self._light_btn, self._dark_btn):
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
         if self._current_control in ("top_dial", "bottom_dial"):
             self._rebuild_mode_list(select_row=max(0, self._mode_list.currentRow()))
         if persist:
             save_gui_theme(theme)
-
-    def _toggle_theme(self) -> None:
-        next_theme: ThemeName = "dark" if self._theme == "light" else "light"
-        self._apply_theme(next_theme, persist=True)
 
     # --- Tab 1: Controls & Dials ---
 
     def _build_controls_tab(self) -> QWidget:
         root = QWidget()
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setContentsMargins(16, 12, 16, 14)
         outer.setSpacing(10)
 
         # Live status header bar
         banner_row = QHBoxLayout()
+        banner_row.setSpacing(10)
         self._status_badge = QLabel("Checking...")
         self._status_badge.setProperty("role", "badgeMuted")
         banner_row.addWidget(self._status_badge)
@@ -365,27 +410,27 @@ class KamvasMainWindow(QMainWindow):
         left_col = QWidget()
         left_layout = QVBoxLayout(left_col)
         left_layout.setContentsMargins(0, 0, 6, 0)
-        left_layout.setSpacing(8)
+        left_layout.setSpacing(10)
 
         self._tablet = KamvasTabletWidget()
         self._tablet.control_selected.connect(self._select_control)
         left_layout.addWidget(self._tablet, 3)
 
-        overview_group = QGroupBox("Control Overview")
-        overview_layout = QVBoxLayout(overview_group)
-        overview_layout.setContentsMargins(6, 6, 6, 6)
+        overview_card, overview_layout = _make_card("Control Overview", spacing=6)
         self._overview_list = QListWidget()
-        self._overview_list.setMinimumHeight(150)
+        self._overview_list.setObjectName("overviewList")
+        self._overview_list.setSpacing(1)
+        self._overview_list.setMinimumHeight(238)
         self._overview_list.currentRowChanged.connect(self._on_overview_selected)
         overview_layout.addWidget(self._overview_list)
-        left_layout.addWidget(overview_group, 2)
+        left_layout.addWidget(overview_card, 2)
         splitter.addWidget(left_col)
 
         # Right column: contextual editor
         editor_container = QWidget()
         editor_layout = QVBoxLayout(editor_container)
         editor_layout.setContentsMargins(8, 0, 0, 0)
-        editor_layout.setSpacing(8)
+        editor_layout.setSpacing(10)
 
         header_row = QHBoxLayout()
         title_col = QVBoxLayout()
@@ -448,8 +493,8 @@ class KamvasMainWindow(QMainWindow):
         wrap_layout = QVBoxLayout(wrapper)
         wrap_layout.setContentsMargins(0, 0, 0, 0)
 
-        panel = QGroupBox("Button Action")
-        form = QFormLayout(panel)
+        panel, panel_layout = _make_card("Button Action", spacing=10)
+        form = QFormLayout()
         form.setSpacing(10)
 
         self._btn_preset = QComboBox()
@@ -477,6 +522,7 @@ class KamvasMainWindow(QMainWindow):
         hint.setWordWrap(True)
         hint.setProperty("role", "muted")
         form.addRow(hint)
+        panel_layout.addLayout(form)
 
         wrap_layout.addWidget(panel)
         wrap_layout.addStretch(1)
@@ -487,9 +533,7 @@ class KamvasMainWindow(QMainWindow):
         wrap_layout = QVBoxLayout(wrapper)
         wrap_layout.setContentsMargins(0, 0, 0, 0)
 
-        panel = QGroupBox("Dial Modes")
-        layout = QVBoxLayout(panel)
-        layout.setSpacing(10)
+        panel, layout = _make_card("Dial Modes", spacing=10)
 
         list_row = QHBoxLayout()
         self._mode_list = QListWidget()
@@ -835,12 +879,10 @@ class KamvasMainWindow(QMainWindow):
     def _build_display_tab(self) -> QWidget:
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
-        output_group = QGroupBox("Monitor Output")
-        output_layout = QVBoxLayout(output_group)
-        output_layout.setSpacing(8)
+        output_group, output_layout = _make_card("Monitor Output", spacing=8)
 
         self._compositor_label = QLabel("Detecting compositor...")
         self._compositor_label.setProperty("role", "muted")
@@ -862,9 +904,9 @@ class KamvasMainWindow(QMainWindow):
         output_layout.addLayout(row)
         layout.addWidget(output_group)
 
-        niri_group = QGroupBox("niri config.kdl snippet (~/.config/niri/config.kdl)")
-        niri_layout = QVBoxLayout(niri_group)
-        niri_layout.setSpacing(8)
+        niri_group, niri_layout = _make_card(
+            "niri config.kdl snippet (~/.config/niri/config.kdl)", spacing=8
+        )
         niri_note = QLabel(
             "If your config.kdl already has an input { ... } block, merge only the "
             "tablet { ... } section inside it instead of adding a second input block."
@@ -924,12 +966,10 @@ class KamvasMainWindow(QMainWindow):
     def _build_diagnostics_tab(self) -> QWidget:
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
 
-        diag_group = QGroupBox("System Diagnostics (doctor)")
-        diag_layout = QVBoxLayout(diag_group)
-        diag_layout.setSpacing(8)
+        diag_group, diag_layout = _make_card("System Diagnostics (doctor)", spacing=8)
 
         top_row = QHBoxLayout()
         self._diag_summary = QLabel("Running diagnostics...")
@@ -947,9 +987,9 @@ class KamvasMainWindow(QMainWindow):
         diag_layout.addWidget(self._doctor_output, 1)
         layout.addWidget(diag_group, 1)
 
-        pressure_group = QGroupBox("Live Pen Pressure (Read-only, no evdev grab)")
-        p_layout = QVBoxLayout(pressure_group)
-        p_layout.setSpacing(6)
+        pressure_group, p_layout = _make_card(
+            "Live Pen Pressure (Read-only, no evdev grab)", spacing=6
+        )
         self._pressure_status = QLabel("Open this tab to monitor stylus pressure.")
         self._pressure_status.setProperty("role", "muted")
         self._pressure_bar = QProgressBar()
@@ -998,7 +1038,7 @@ class KamvasMainWindow(QMainWindow):
                 "bottom_dial": live.bottom_dial.mode_index if live.bottom_dial else None,
             }
             if live.connected:
-                self._set_badge_role(self._status_badge, "badgeActive", "ACTIVE · CONNECTED")
+                self._set_badge_role(self._status_badge, "badgeActive", "RUNNING · CONNECTED")
             else:
                 self._set_badge_role(self._status_badge, "badgeMuted", "RUNNING · WAITING")
             top = live.top_dial.format_label() if live.top_dial else "—"
@@ -1016,14 +1056,15 @@ class KamvasMainWindow(QMainWindow):
     # --- Pressure monitor lifecycle (strictly active only while Tab 3 is visible) ---
 
     def _sync_pressure_monitor(self) -> None:
-        on_diag_tab = self._tabs.currentIndex() == 2
+        on_diag_tab = self._pages.currentIndex() == 2
         if on_diag_tab and self.isVisible():
             if not self._pressure_thread.isRunning():
                 self._pressure_thread.start()
         else:
             self._pressure_thread.stop()
 
-    def _on_tab_changed(self, _index: int) -> None:
+    def _on_tab_changed(self, index: int) -> None:
+        self._pages.setCurrentIndex(index)
         self._sync_pressure_monitor()
 
     def _on_pressure_changed(self, value: int, maximum: int) -> None:
