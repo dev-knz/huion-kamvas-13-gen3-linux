@@ -1,4 +1,4 @@
-"""Interactive schematic widget for the Huion Kamvas 13 Gen 3 (GS1333)."""
+"""Hardware-inspired interactive schematic for the Huion Kamvas 13 Gen 3 (GS1333)."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QHelpEvent,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
+    QPainterPath,
     QPaintEvent,
     QPen,
 )
@@ -22,7 +24,7 @@ from .theme import get_palette
 
 
 class KamvasTabletWidget(QWidget):
-    """Clickable Kamvas 13 Gen 3 layout emitting ``control_selected(control_id)``."""
+    """Clickable Kamvas 13 Gen 3 hardware illustration emitting ``control_selected``."""
 
     control_selected = Signal(str)
 
@@ -33,11 +35,11 @@ class KamvasTabletWidget(QWidget):
         self._tooltips: dict[str, str] = {}
         self._theme: ThemeName = "light"
         self.setMouseTracking(True)
-        self.setMinimumSize(420, 260)
+        self.setMinimumSize(420, 250)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def sizeHint(self) -> QSize:
-        return QSize(470, 290)
+        return QSize(470, 285)
 
     def set_theme(self, theme: ThemeName) -> None:
         self._theme = theme
@@ -58,10 +60,10 @@ class KamvasTabletWidget(QWidget):
         self,
     ) -> tuple[QRectF, QRectF, dict[str, QRectF], dict[str, tuple[QPointF, float, float]]]:
         w = max(float(self.width()), 420.0)
-        h = max(float(self.height()), 260.0)
+        h = max(float(self.height()), 250.0)
         margin = 8.0
 
-        # Maintain a generous landscape proportion centered inside the widget.
+        # Maintain a landscape Kamvas 13 proportion centered inside the widget.
         avail_w = w - 2.0 * margin
         avail_h = h - 2.0 * margin
         target_aspect = 16.0 / 9.8
@@ -76,12 +78,12 @@ class KamvasTabletWidget(QWidget):
         body = QRectF(body_x, body_y, body_w, body_h)
 
         # Left control strip split into two strictly non-overlapping columns:
-        # Column 1: 5 express keys (BTN_0..BTN_4)
-        # Column 2: 2 dials (top_dial/BTN_5, bottom_dial/BTN_6)
-        strip_w = max(136.0, min(182.0, body.width() * 0.37))
-        pad_x = 12.0
-        btn_w = max(32.0, min(44.0, strip_w * 0.26))
-        col_gap = 14.0
+        # Column 1: 5 tactile express keys (BTN_0..BTN_4)
+        # Column 2: 2 concentric dials (top_dial/BTN_5, bottom_dial/BTN_6)
+        strip_w = max(136.0, min(180.0, body.width() * 0.36))
+        pad_x = 13.0
+        btn_w = max(30.0, min(42.0, strip_w * 0.25))
+        col_gap = 15.0
         btn_x = body.left() + pad_x
         dial_col_left = btn_x + btn_w + col_gap
         dial_col_right = body.left() + strip_w - 8.0
@@ -94,22 +96,22 @@ class KamvasTabletWidget(QWidget):
             body.height() - 28.0,
         )
 
-        # 5 express keys evenly spaced vertically in Column 1.
-        usable_h = body.height() - 32.0
+        # 5 tactile side buttons evenly spaced vertically in Column 1.
+        usable_h = body.height() - 36.0
         gap = 8.0
         btn_h = max(20.0, (usable_h - gap * 4.0) / 5.0)
-        start_y = body.top() + 16.0
+        start_y = body.top() + 18.0
         buttons: dict[str, QRectF] = {}
         for index in range(5):
             y = start_y + index * (btn_h + gap)
             buttons[f"BTN_{index}"] = QRectF(btn_x, y, btn_w, btn_h)
 
-        # Two dials centered in Column 2 with clean separation between ring and center button.
+        # Two concentric dials centered in Column 2.
         cx = dial_col_left + dial_col_w / 2.0
-        dial_outer_r = min(dial_col_w * 0.46, body.height() * 0.155)
+        dial_outer_r = min(dial_col_w * 0.45, body.height() * 0.155)
         dial_inner_r = dial_outer_r * 0.46
-        top_center = QPointF(cx, body.top() + body.height() * 0.27)
-        bottom_center = QPointF(cx, body.top() + body.height() * 0.70)
+        top_center = QPointF(cx, body.top() + body.height() * 0.28)
+        bottom_center = QPointF(cx, body.top() + body.height() * 0.72)
 
         dials: dict[str, tuple[QPointF, float, float]] = {
             "top_dial": (top_center, dial_outer_r, dial_inner_r),
@@ -178,7 +180,7 @@ class KamvasTabletWidget(QWidget):
             return QColor(accent_hex)
         base = QColor(base_hex)
         if control_id == self._hovered:
-            return base.darker(108) if self._theme == "light" else base.lighter(128)
+            return base.lighter(124)
         return base
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -189,69 +191,90 @@ class KamvasTabletWidget(QWidget):
 
         body, screen, buttons, dials = self._geometry_map()
 
-        # Tablet chassis
-        painter.setPen(QPen(QColor(p.tablet_chassis_border), 2.0))
-        painter.setBrush(QBrush(QColor(p.tablet_chassis)))
+        # Subtle hardware chassis with matte aluminum/graphite vertical gradient
+        chassis_grad = QLinearGradient(body.topLeft(), body.bottomLeft())
+        chassis_grad.setColorAt(0.0, QColor(p.tablet_chassis_top))
+        chassis_grad.setColorAt(1.0, QColor(p.tablet_chassis_bottom))
+        painter.setPen(QPen(QColor(p.tablet_chassis_border), 1.6))
+        painter.setBrush(QBrush(chassis_grad))
         painter.drawRoundedRect(body, 14.0, 14.0)
 
-        # Drawing display area
-        painter.setPen(QPen(QColor(p.tablet_screen_border), 1.5))
-        painter.setBrush(QBrush(QColor(p.tablet_screen)))
-        painter.drawRoundedRect(screen, 8.0, 8.0)
+        # Thin inner bezel + matte laminated glass display
+        bezel = screen.adjusted(-2.5, -2.5, 2.5, 2.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(p.tablet_bezel)))
+        painter.drawRoundedRect(bezel, 8.0, 8.0)
 
-        # Wrapped title inside screen (never clips at any window width)
-        text_box = screen.adjusted(14.0, 14.0, -14.0, -14.0)
-        painter.setPen(QColor(p.tablet_screen_text))
-        title_font = QFont(self.font())
-        base_pt = max(9, min(11, int(screen.width() / 22)))
-        title_font.setPointSize(base_pt)
-        title_font.setBold(True)
-        painter.setFont(title_font)
+        glass_grad = QLinearGradient(screen.topLeft(), screen.bottomRight())
+        glass_grad.setColorAt(0.0, QColor(p.tablet_glass_top))
+        glass_grad.setColorAt(1.0, QColor(p.tablet_glass_bottom))
+        painter.setBrush(QBrush(glass_grad))
+        painter.drawRoundedRect(screen, 6.0, 6.0)
+
+        # Barely perceptible diagonal matte-glass sheen
+        painter.save()
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(screen, 6.0, 6.0)
+        painter.setClipPath(clip_path)
+        sheen = QPainterPath()
+        sheen.moveTo(screen.left() + screen.width() * 0.12, screen.top())
+        sheen.lineTo(screen.left() + screen.width() * 0.56, screen.top())
+        sheen.lineTo(screen.left() + screen.width() * 0.24, screen.bottom())
+        sheen.lineTo(screen.left() - screen.width() * 0.14, screen.bottom())
+        sheen.closeSubpath()
+        painter.setBrush(QBrush(QColor(255, 255, 255, 7)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPath(sheen)
+        painter.restore()
+
+        # Subtle hardware model engraving in the bottom-right corner of the bezel
+        engrave_font = QFont(self.font())
+        engrave_font.setPointSize(7)
+        engrave_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
+        painter.setFont(engrave_font)
+        painter.setPen(QColor(255, 255, 255, 60))
         painter.drawText(
-            text_box,
-            int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
-            "Huion Kamvas 13 Gen 3\n(GS1333)\n\nClick a button or dial ring to edit",
+            screen.adjusted(0.0, 0.0, -10.0, -7.0),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+            "GS1333",
         )
 
-        # Side buttons BTN_0..BTN_4
+        # Tactile side buttons BTN_0..BTN_4
         small_font = QFont(self.font())
-        small_font.setPointSize(max(8, min(9, self.font().pointSize() - 1)))
+        small_font.setPointSize(8)
         small_font.setBold(True)
         painter.setFont(small_font)
         for name, rect in buttons.items():
             selected = name == self._selected
             fill = self._fill_color(name, p.tablet_btn, p.accent)
             border = QColor(p.accent) if selected else QColor(p.tablet_btn_border)
-            painter.setPen(QPen(border, 1.8 if selected else 1.4))
+            painter.setPen(QPen(border, 1.6 if selected else 1.2))
             painter.setBrush(QBrush(fill))
             painter.drawRoundedRect(rect, 5.0, 5.0)
-            painter.setPen(QColor("#FFFFFF") if selected else QColor(p.tablet_btn_text))
+            painter.setPen(
+                QColor(p.accent_text) if selected else QColor(p.tablet_btn_text)
+            )
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, name.replace("BTN_", "B"))
 
-        # Dials (smooth anti-aliased outer ring + subtle rim dots) and inner center button (B5/B6)
-        for dial_name, center_btn, tag in (
-            ("top_dial", "BTN_5", "Top Dial"),
-            ("bottom_dial", "BTN_6", "Bottom Dial"),
-        ):
+        # Concentric dials (smooth outer ring + subtle rim dots) and center button (B5/B6)
+        for dial_name, center_btn in (("top_dial", "BTN_5"), ("bottom_dial", "BTN_6")):
             center, outer_r, inner_r = dials[dial_name]
             ring_selected = dial_name == self._selected
             ring_fill = self._fill_color(dial_name, p.tablet_ring, p.accent)
             ring_border = QColor(p.accent) if ring_selected else QColor(p.tablet_ring_border)
-            painter.setPen(QPen(ring_border, 2.0 if ring_selected else 1.5))
+            painter.setPen(QPen(ring_border, 1.8 if ring_selected else 1.4))
             painter.setBrush(QBrush(ring_fill))
             painter.drawEllipse(center, outer_r, outer_r)
 
-            # Subtle recessed groove circle between outer ring and center button.
-            groove_color = QColor("#FFFFFF") if ring_selected else QColor(p.tablet_ring_border)
-            groove_color.setAlpha(65 if ring_selected else 45)
+            groove_color = QColor(p.accent_text) if ring_selected else QColor("#FFFFFF")
+            groove_color.setAlpha(55 if ring_selected else 28)
             painter.setPen(QPen(groove_color, 1.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             groove_r = inner_r + (outer_r - inner_r) * 0.52
             painter.drawEllipse(center, groove_r, groove_r)
 
-            # 8 tiny low-opacity dots near the outer rim to subtly suggest rotation.
-            dot_color = QColor("#FFFFFF") if ring_selected else QColor(p.tablet_ring_border)
-            dot_color.setAlpha(110 if ring_selected else 75)
+            dot_color = QColor(p.accent_text) if ring_selected else QColor("#FFFFFF")
+            dot_color.setAlpha(110 if ring_selected else 55)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(dot_color))
             dot_orbit = outer_r - 4.0
@@ -262,19 +285,19 @@ class KamvasTabletWidget(QWidget):
                         center.x() + math.cos(angle) * dot_orbit,
                         center.y() + math.sin(angle) * dot_orbit,
                     )
-                    painter.drawEllipse(dot_pos, 1.1, 1.1)
+                    painter.drawEllipse(dot_pos, 1.0, 1.0)
 
             center_selected = center_btn == self._selected
             center_fill = self._fill_color(center_btn, p.tablet_center, p.accent)
             center_border = (
                 QColor(p.accent) if center_selected else QColor(p.tablet_center_border)
             )
-            painter.setPen(QPen(center_border, 1.8 if center_selected else 1.4))
+            painter.setPen(QPen(center_border, 1.8 if center_selected else 1.3))
             painter.setBrush(QBrush(center_fill))
             painter.drawEllipse(center, inner_r, inner_r)
 
             painter.setPen(
-                QColor("#FFFFFF") if center_selected else QColor(p.tablet_btn_text)
+                QColor(p.accent_text) if center_selected else QColor(p.tablet_btn_text)
             )
             center_rect = QRectF(
                 center.x() - inner_r,
@@ -287,16 +310,3 @@ class KamvasTabletWidget(QWidget):
                 Qt.AlignmentFlag.AlignCenter,
                 center_btn.replace("BTN_", "B"),
             )
-
-            label_font = QFont(self.font())
-            label_font.setPointSize(max(7, min(8, self.font().pointSize() - 2)))
-            painter.setFont(label_font)
-            label_rect = QRectF(
-                center.x() - outer_r - 12.0,
-                center.y() + outer_r + 4.0,
-                (outer_r + 12.0) * 2.0,
-                15.0,
-            )
-            painter.setPen(QColor(p.tablet_label))
-            painter.drawText(label_rect, Qt.AlignmentFlag.AlignCenter, tag)
-            painter.setFont(small_font)
