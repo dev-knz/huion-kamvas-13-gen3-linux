@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -597,3 +599,37 @@ def doctor() -> int:
                 print("Hyprland mapping: NOT READY")
 
     return 0 if upstream_problems == 0 and automatic_ready and hyprland_ready else 1
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticSnapshot:
+    """Read-only summary of ``doctor()`` suitable for GUI display."""
+
+    exit_code: int
+    hid_bpf_loaded: bool
+    keypad_paths: tuple[Path, ...]
+    service_active: bool
+    service_state: str
+    hyprland_output: str | None
+    raw_output: str
+
+
+def collect_diagnostics_snapshot() -> DiagnosticSnapshot:
+    """Run ``doctor()`` capturing its output alongside key status fields."""
+
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        exit_code = doctor()
+    loaded = bool(_matching_paths(BPF_PIN_ROOT))
+    keypads = tuple(device.path for device in _keypad_devices())
+    service = user_service_state()
+    hyprland = hyprland_status()
+    return DiagnosticSnapshot(
+        exit_code=exit_code,
+        hid_bpf_loaded=loaded,
+        keypad_paths=keypads,
+        service_active=service.active,
+        service_state=f"{service.active_state}/{service.sub_state}",
+        hyprland_output=hyprland.output,
+        raw_output=buffer.getvalue(),
+    )
