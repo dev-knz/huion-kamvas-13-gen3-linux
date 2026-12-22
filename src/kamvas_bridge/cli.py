@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from .capture import capture
 from .config import ConfigError, ensure_user_config, load_config, user_config_path
+from .desktop import DesktopError, install_desktop_app, uninstall_desktop_app
 from .device import DeviceDiscoveryError, find_vendor_hidraw
 from .diagnostics import doctor
 from .hyprland import (
@@ -138,6 +140,32 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="start hidden in the system tray when a tray is available",
     )
+
+    desktop_parser = subparsers.add_parser(
+        "desktop",
+        help="install or remove the local desktop launcher, icon, and autostart entry",
+    )
+    desktop_subparsers = desktop_parser.add_subparsers(
+        dest="desktop_action", required=True
+    )
+    desktop_install = desktop_subparsers.add_parser(
+        "install",
+        help="install kamvas-bridge-gui wrapper, SVG icon, and .desktop entry",
+    )
+    desktop_install.add_argument(
+        "--autostart",
+        action="store_true",
+        help="also create an XDG autostart entry starting minimized in the tray",
+    )
+    desktop_install.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite an existing unmanaged kamvas-bridge-gui executable",
+    )
+    desktop_subparsers.add_parser(
+        "uninstall",
+        help="remove the local desktop launcher, icon, and autostart entry",
+    )
     return parser
 
 
@@ -170,6 +198,30 @@ def main(argv: list[str] | None = None) -> int:
             return launch_gui(start_minimized=args.minimized)
         except GuiUnavailableError as error:
             raise SystemExit(str(error)) from None
+
+    if args.command == "desktop":
+        try:
+            if args.desktop_action == "install":
+                result = install_desktop_app(
+                    autostart=args.autostart, force=args.force
+                )
+                print(f"launcher installed: {result.paths.bin_path}")
+                print(f"icon installed: {result.paths.icon_path}")
+                print(f"desktop entry installed: {result.paths.desktop_entry}")
+                if result.autostart_installed:
+                    print(f"autostart entry installed: {result.paths.autostart_entry}")
+                for warning in result.warnings:
+                    print(f"warning: {warning}")
+                return 0
+            removed = uninstall_desktop_app()
+            if removed:
+                for path in removed:
+                    print(f"removed: {path}")
+            else:
+                print("kamvas-bridge desktop files were already absent")
+            return 0
+        except DesktopError as error:
+            raise SystemExit(f"desktop failed: {error}") from error
 
     if args.command == "setup":
         if args.yes and not args.apply:
@@ -257,3 +309,10 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
     return 0
+
+
+def main_gui(argv: list[str] | None = None) -> int:
+    """GUI script entry point for ``kamvas-bridge-gui``."""
+
+    extra = sys.argv[1:] if argv is None else list(argv)
+    return main(["gui", *extra])

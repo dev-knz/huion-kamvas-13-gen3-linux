@@ -59,6 +59,18 @@ class CliTests(unittest.TestCase):
 
         self.assertNotIn("PySide6", sys.modules)
 
+    def test_desktop_install_and_uninstall_options(self) -> None:
+        install_args = _parser().parse_args(
+            ["desktop", "install", "--autostart", "--force"]
+        )
+        self.assertEqual(install_args.command, "desktop")
+        self.assertEqual(install_args.desktop_action, "install")
+        self.assertTrue(install_args.autostart)
+        self.assertTrue(install_args.force)
+
+        uninstall_args = _parser().parse_args(["desktop", "uninstall"])
+        self.assertEqual(uninstall_args.desktop_action, "uninstall")
+
 
 if __name__ == "__main__":
     unittest.main()
