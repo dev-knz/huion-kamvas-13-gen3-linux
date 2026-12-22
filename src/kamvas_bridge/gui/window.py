@@ -1114,6 +1114,8 @@ def run_gui_app(*, start_minimized: bool = False) -> int:
     if app is None:
         app = QApplication(sys.argv)
     app.setApplicationName("kamvas-bridge")
+    app.setDesktopFileName("kamvas-bridge")
+    app.setWindowIcon(build_tray_icon())
     app.setQuitOnLastWindowClosed(not QSystemTrayIcon.isSystemTrayAvailable())
 
     window = KamvasMainWindow()

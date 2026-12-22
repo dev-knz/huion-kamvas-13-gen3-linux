@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPen, QPixmap
@@ -10,9 +11,20 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from .integrations import read_live_state_summary
 
+APP_ICON_PATH = Path(__file__).parent / "assets" / "icon.svg"
+
 
 def build_tray_icon() -> QIcon:
-    """Draw a crisp monochrome/accent icon without external asset files."""
+    """Load the packaged Kamvas SVG icon, falling back to ``input-tablet``."""
+
+    if APP_ICON_PATH.is_file():
+        icon = QIcon(str(APP_ICON_PATH))
+        if not icon.isNull():
+            return icon
+
+    themed = QIcon.fromTheme("input-tablet")
+    if not themed.isNull():
+        return themed
 
     pixmap = QPixmap(64, 64)
     pixmap.fill(Qt.GlobalColor.transparent)

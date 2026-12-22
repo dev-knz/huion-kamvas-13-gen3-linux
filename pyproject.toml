@@ -33,8 +33,11 @@ Issues = "https://github.com/dev-knz/huion-kamvas-linux/issues"
 [project.scripts]
 kamvas-bridge = "kamvas_bridge.cli:main"
 
+[project.gui-scripts]
+kamvas-bridge-gui = "kamvas_bridge.cli:main_gui"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-kamvas_bridge = ["data/*.rules", "data/*.conf"]
+kamvas_bridge = ["data/*.rules", "data/*.conf", "gui/assets/*.svg"]

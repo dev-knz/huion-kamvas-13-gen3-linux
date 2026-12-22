@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Outer tablet chassis with crisp contrast on both light and dark backgrounds -->
+  <rect x="4" y="11" width="56" height="42" rx="8" fill="#1F242D" stroke="#64748B" stroke-width="2"/>
+  <!-- Drawing display surface -->
+  <rect x="24" y="16" width="31" height="32" rx="4" fill="#F8FAFC" stroke="#334155" stroke-width="1.5"/>
+  <!-- Express side buttons (compact silhouette) -->
+  <rect x="8" y="16" width="3.5" height="5" rx="1.2" fill="#94A3B8"/>
+  <rect x="8" y="23" width="3.5" height="5" rx="1.2" fill="#94A3B8"/>
+  <rect x="8" y="30" width="3.5" height="5" rx="1.2" fill="#94A3B8"/>
+  <rect x="8" y="37" width="3.5" height="5" rx="1.2" fill="#94A3B8"/>
+  <rect x="8" y="44" width="3.5" height="4" rx="1.2" fill="#94A3B8"/>
+  <!-- Top dial ring + center button -->
+  <circle cx="17.5" cy="24" r="4.5" fill="#2563EB" stroke="#93C5FD" stroke-width="1.2"/>
+  <circle cx="17.5" cy="24" r="1.8" fill="#FFFFFF"/>
+  <!-- Bottom dial ring + center button -->
+  <circle cx="17.5" cy="40" r="4.5" fill="#334155" stroke="#94A3B8" stroke-width="1.2"/>
+  <circle cx="17.5" cy="40" r="1.8" fill="#E2E8F0"/>
+  <!-- Stylized stylus stroke across screen -->
+  <path d="M31 39 L47 23" stroke="#2563EB" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="31" cy="39" r="2.2" fill="#2563EB"/>
+</svg>
