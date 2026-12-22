@@ -1,4 +1,7 @@
+import stat
+import tempfile
 import unittest
+from pathlib import Path
 
 from kamvas_bridge.actions import (
     BTN_MIDDLE,
@@ -12,7 +15,14 @@ from kamvas_bridge.actions import (
     ActionInvocation,
     parse_action,
 )
-from kamvas_bridge.runtime_state import RuntimeState
+from kamvas_bridge.config import parse_config
+from kamvas_bridge.runtime_state import (
+    RuntimeState,
+    read_runtime_state_file,
+    remove_runtime_state_file,
+    runtime_state_path,
+    write_runtime_state_file,
+)
 
 
 class FakeOutput:
@@ -154,6 +164,122 @@ class RuntimeStateTests(unittest.TestCase):
         emitter.release_all()
         self.assertEqual(keyboard.events, [])
         self.assertEqual(pointer.events, [])
+
+    def test_cycle_dial_mode_wraps_around_and_is_noop_for_single_mode(self) -> None:
+        config = parse_config(
+            """
+[[top_dial.modes]]
+name = "Scroll"
+clockwise = "scroll_up"
+counterclockwise = "scroll_down"
+
+[[top_dial.modes]]
+name = "Zoom"
+clockwise = "ctrl+scroll_up"
+counterclockwise = "ctrl+scroll_down"
+
+[bottom_dial]
+clockwise = "zoom_in"
+counterclockwise = "zoom_out"
+"""
+        )
+        state = RuntimeState()
+
+        first = state.cycle_dial_mode(config, "top_dial")
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertEqual((first[0], first[1].name), (1, "Zoom"))
+
+        wrapped = state.cycle_dial_mode(config, "top_dial")
+        self.assertIsNotNone(wrapped)
+        assert wrapped is not None
+        self.assertEqual((wrapped[0], wrapped[1].name), (0, "Scroll"))
+
+        # Single-mode dial returns None (silent no-op).
+        self.assertIsNone(state.cycle_dial_mode(config, "bottom_dial"))
+
+    def test_step_accumulator_divides_events_and_resets_on_reversal_or_mode_switch(self) -> None:
+        config = parse_config(
+            """
+[[top_dial.modes]]
+name = "Coarse"
+clockwise = "scroll_up"
+counterclockwise = "scroll_down"
+step = 3
+
+[[top_dial.modes]]
+name = "Fine"
+clockwise = "zoom_in"
+counterclockwise = "zoom_out"
+step = 2
+"""
+        )
+        state = RuntimeState()
+
+        # Accumulate +1, +1 -> not yet 3.
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", 1)[1], 0)
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", 1)[1], 0)
+        # Reversing direction resets accumulator to 0 before adding -1.
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", -1)[1], 0)
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", -1)[1], 0)
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", -1)[1], -1)
+
+        # Partial progress (+1) is discarded when cycling mode.
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", 1)[1], 0)
+        state.cycle_dial_mode(config, "top_dial")
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", 1)[1], 0)
+        self.assertEqual(state.consume_dial_delta(config, "top_dial", 1)[1], 1)
+
+    def test_config_reload_clamps_out_of_range_mode_index(self) -> None:
+        two_mode = parse_config(
+            """
+[[top_dial.modes]]
+name = "A"
+clockwise = "scroll_up"
+counterclockwise = "scroll_down"
+[[top_dial.modes]]
+name = "B"
+clockwise = "zoom_in"
+counterclockwise = "zoom_out"
+"""
+        )
+        one_mode = parse_config(
+            '[top_dial]\nclockwise = "scroll_up"\ncounterclockwise = "scroll_down"\n'
+        )
+        state = RuntimeState()
+        state.cycle_dial_mode(two_mode, "top_dial")
+        self.assertEqual(state.active_dial_mode(two_mode, "top_dial")[0], 1)
+
+        state.apply_config_reload(one_mode)
+        self.assertEqual(state.active_dial_mode(one_mode, "top_dial")[0], 0)
+
+    def test_writes_reads_and_removes_state_json_atomically_with_user_perms(self) -> None:
+        config = parse_config("")
+        state = RuntimeState()
+        state.set_connected_devices({Path("/dev/input/event12")})
+        state.cycle_dial_mode(config, "top_dial")
+        payload = state.snapshot(config, pid=12345, status="running")
+
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"XDG_RUNTIME_DIR": directory}
+            expected_path = runtime_state_path(environment=env)
+            self.assertEqual(
+                expected_path, Path(directory) / "kamvas-bridge" / "state.json"
+            )
+            written = write_runtime_state_file(payload, environment=env)
+            self.assertEqual(written, expected_path)
+            assert written is not None
+            mode = stat.S_IMODE(written.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+            loaded = read_runtime_state_file(environment=env)
+            self.assertEqual(loaded, payload)
+            assert loaded is not None
+            self.assertTrue(loaded["connected"])
+            self.assertEqual(loaded["dials"]["top_dial"]["mode_index"], 1)
+
+            remove_runtime_state_file(environment=env)
+            self.assertIsNone(read_runtime_state_file(environment=env))
 
 
 if __name__ == "__main__":
