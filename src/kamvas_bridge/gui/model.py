@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..actions import format_action
+from ..actions import ActionError, format_action, parse_action
 from ..config import (
     BUTTON_NAMES,
     ConfigError,
@@ -230,14 +231,143 @@ def signal_daemon_reload(*, state_path: Path | None = None) -> tuple[bool, str]:
     return True, f"Configuration reloaded live (SIGHUP sent to PID {pid})."
 
 
+_MODIFIER_ONLY_KEYS = frozenset(
+    ("ctrl", "control", "shift", "alt", "super", "meta", "win", "altgr")
+)
+_MODIFIER_CANONICAL_ORDER = ("ctrl", "shift", "alt", "super")
+_SHIFTED_SYMBOL_MAP: dict[str, str] = {
+    "+": "=",
+    "_": "-",
+    "{": "[",
+    "}": "]",
+    ":": ";",
+    '"': "'",
+    "~": "`",
+    "<": ",",
+    ">": ".",
+    "?": "/",
+    "|": "\\",
+}
+_QT_KEY_NAME_ALIASES: dict[str, str] = {
+    "return": "enter",
+    "enter": "enter",
+    "esc": "escape",
+    "escape": "escape",
+    "del": "delete",
+    "delete": "delete",
+    "backspace": "backspace",
+    "tab": "tab",
+    "backtab": "tab",
+    "space": "space",
+    "home": "home",
+    "end": "end",
+    "pageup": "pageup",
+    "pgup": "pageup",
+    "pagedown": "pagedown",
+    "pgdown": "pagedown",
+    "pgdn": "pagedown",
+    "insert": "insert",
+    "ins": "insert",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "plus": "=",
+    "equal": "=",
+    "minus": "-",
+    "underscore": "-",
+    "bracketleft": "[",
+    "bracketright": "]",
+    "braceleft": "[",
+    "braceright": "]",
+    "semicolon": ";",
+    "colon": ";",
+    "apostrophe": "'",
+    "quotedbl": "'",
+    "quoteleft": "`",
+    "asciitilde": "`",
+    "backslash": "\\",
+    "bar": "\\",
+    "comma": ",",
+    "less": ",",
+    "period": ".",
+    "greater": ".",
+    "slash": "/",
+    "question": "/",
+}
+
+
+def format_recorded_shortcut(
+    modifiers: Sequence[str],
+    key_name: str,
+) -> str | None:
+    """Convert captured modifier names and a key name into a valid config shortcut.
+
+    Returns ``None`` if the press is modifier-only or not supported by ``parse_action``.
+    """
+
+    cleaned_key = key_name.strip().casefold()
+    if not cleaned_key or cleaned_key in _MODIFIER_ONLY_KEYS:
+        return None
+
+    mapped_key = _SHIFTED_SYMBOL_MAP.get(cleaned_key, cleaned_key)
+    mapped_key = _QT_KEY_NAME_ALIASES.get(mapped_key, mapped_key)
+
+    mod_set: set[str] = set()
+    for raw_mod in modifiers:
+        normalized = raw_mod.strip().casefold()
+        if normalized == "control":
+            normalized = "ctrl"
+        elif normalized in ("meta", "win"):
+            normalized = "super"
+        if normalized in _MODIFIER_CANONICAL_ORDER:
+            mod_set.add(normalized)
+
+    parts = [mod for mod in _MODIFIER_CANONICAL_ORDER if mod in mod_set]
+    parts.append(mapped_key)
+    candidate = "+".join(parts)
+    try:
+        parsed = parse_action(candidate)
+    except ActionError:
+        return None
+    return format_action(parsed)
+
+
+def summarize_controls(editable: EditableConfig) -> list[tuple[str, str, str]]:
+    """Return ``(control_id, label, mapped_summary)`` rows for the overview list."""
+
+    def _dial_summary(modes: list[EditableDialMode]) -> str:
+        if not modes:
+            return "No modes"
+        if len(modes) == 1:
+            mode = modes[0]
+            return f"{mode.name}: {mode.clockwise} / {mode.counterclockwise}"
+        names = ", ".join(mode.name.strip() or f"Mode {i + 1}" for i, mode in enumerate(modes))
+        return f"{len(modes)} modes: {names}"
+
+    return [
+        ("BTN_0", "B0 · Side 1", editable.buttons.get("BTN_0", "disabled")),
+        ("BTN_1", "B1 · Side 2", editable.buttons.get("BTN_1", "disabled")),
+        ("BTN_2", "B2 · Side 3", editable.buttons.get("BTN_2", "disabled")),
+        ("BTN_3", "B3 · Side 4", editable.buttons.get("BTN_3", "disabled")),
+        ("BTN_4", "B4 · Side 5", editable.buttons.get("BTN_4", "disabled")),
+        ("top_dial", "Top Dial (turn)", _dial_summary(editable.top_dial_modes)),
+        ("BTN_5", "Top Dial (press / B5)", editable.buttons.get("BTN_5", "disabled")),
+        ("bottom_dial", "Bottom Dial (turn)", _dial_summary(editable.bottom_dial_modes)),
+        ("BTN_6", "Bottom Dial (press / B6)", editable.buttons.get("BTN_6", "disabled")),
+    ]
+
+
 __all__ = [
     "BUTTON_ACTION_PRESETS",
     "ConfigError",
     "DIAL_ACTION_PRESETS",
     "EditableConfig",
     "EditableDialMode",
+    "format_recorded_shortcut",
     "load_editable_config",
     "resolve_daemon_pid",
     "save_config_atomic",
     "signal_daemon_reload",
+    "summarize_controls",
 ]
