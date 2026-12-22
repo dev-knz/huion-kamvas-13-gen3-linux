@@ -77,7 +77,7 @@ def render_service_unit(
     return (
         "[Unit]\n"
         "Description=Huion Kamvas GS1333 control remapper\n"
-        "Documentation=https://github.com/dev-knz/huion-kamvas-linux\n"
+        "Documentation=https://github.com/dev-knz/huion-kamvas-13-gen3-linux\n"
         "StartLimitIntervalSec=60\n"
         "StartLimitBurst=5\n"
         "\n"

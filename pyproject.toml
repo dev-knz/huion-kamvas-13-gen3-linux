@@ -26,9 +26,9 @@ classifiers = [
 gui = ["PySide6>=6.6"]
 
 [project.urls]
-Homepage = "https://github.com/dev-knz/huion-kamvas-linux"
-Repository = "https://github.com/dev-knz/huion-kamvas-linux"
-Issues = "https://github.com/dev-knz/huion-kamvas-linux/issues"
+Homepage = "https://github.com/dev-knz/huion-kamvas-13-gen3-linux"
+Repository = "https://github.com/dev-knz/huion-kamvas-13-gen3-linux"
+Issues = "https://github.com/dev-knz/huion-kamvas-13-gen3-linux/issues"
 
 [project.scripts]
 kamvas-bridge = "kamvas_bridge.cli:main"
