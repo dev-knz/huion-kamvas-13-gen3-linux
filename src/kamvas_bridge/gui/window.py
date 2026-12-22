@@ -5,8 +5,16 @@ from __future__ import annotations
 import signal
 import sys
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QHideEvent, QShowEvent
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QCloseEvent,
+    QColor,
+    QHideEvent,
+    QKeyEvent,
+    QKeySequence,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -17,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -44,25 +53,172 @@ from .model import (
     DIAL_ACTION_PRESETS,
     EditableConfig,
     EditableDialMode,
+    format_recorded_shortcut,
     load_editable_config,
     save_config_atomic,
     signal_daemon_reload,
+    summarize_controls,
 )
+from .preferences import ThemeName, load_gui_theme, save_gui_theme
 from .pressure_monitor import PressureMonitorThread
 from .tablet_widget import KamvasTabletWidget
+from .theme import build_stylesheet, get_palette
 from .tray import KamvasTrayIcon, build_tray_icon
 
-CONTROL_TITLES: dict[str, str] = {
-    "BTN_0": "BTN_0 — Side Button 1 (Top)",
-    "BTN_1": "BTN_1 — Side Button 2",
-    "BTN_2": "BTN_2 — Side Button 3",
-    "BTN_3": "BTN_3 — Side Button 4",
-    "BTN_4": "BTN_4 — Side Button 5 (Bottom)",
-    "BTN_5": "BTN_5 — Top Dial Center Button",
-    "BTN_6": "BTN_6 — Bottom Dial Center Button",
-    "top_dial": "Top Dial (REL_WHEEL)",
-    "bottom_dial": "Bottom Dial (REL_HWHEEL)",
+# (Friendly title, technical subtitle)
+CONTROL_META: dict[str, tuple[str, str]] = {
+    "BTN_0": ("Side Button 1 (Top)", "BTN_0"),
+    "BTN_1": ("Side Button 2", "BTN_1"),
+    "BTN_2": ("Side Button 3", "BTN_2"),
+    "BTN_3": ("Side Button 4", "BTN_3"),
+    "BTN_4": ("Side Button 5 (Bottom)", "BTN_4"),
+    "BTN_5": ("Top Dial — Center Button", "BTN_5"),
+    "BTN_6": ("Bottom Dial — Center Button", "BTN_6"),
+    "top_dial": ("Top Dial — Rotation", "REL_WHEEL"),
+    "bottom_dial": ("Bottom Dial — Rotation", "REL_HWHEEL"),
 }
+
+# Explicit cross-links between dial rotation and its center button
+CONTROL_PARTNER_LINKS: dict[str, tuple[str, str]] = {
+    "top_dial": ("BTN_5", "Edit center button (B5)"),
+    "BTN_5": ("top_dial", "Edit dial rotation modes (Top Dial)"),
+    "bottom_dial": ("BTN_6", "Edit center button (B6)"),
+    "BTN_6": ("bottom_dial", "Edit dial rotation modes (Bottom Dial)"),
+}
+
+_QT_MODIFIER_KEYS = frozenset(
+    (
+        Qt.Key.Key_Control,
+        Qt.Key.Key_Shift,
+        Qt.Key.Key_Alt,
+        Qt.Key.Key_AltGr,
+        Qt.Key.Key_Meta,
+        Qt.Key.Key_Super_L,
+        Qt.Key.Key_Super_R,
+    )
+)
+_QT_SPECIAL_KEY_NAMES: dict[int, str] = {
+    int(Qt.Key.Key_Space): "space",
+    int(Qt.Key.Key_Return): "enter",
+    int(Qt.Key.Key_Enter): "enter",
+    int(Qt.Key.Key_Tab): "tab",
+    int(Qt.Key.Key_Backtab): "tab",
+    int(Qt.Key.Key_Backspace): "backspace",
+    int(Qt.Key.Key_Delete): "delete",
+    int(Qt.Key.Key_Insert): "insert",
+    int(Qt.Key.Key_Home): "home",
+    int(Qt.Key.Key_End): "end",
+    int(Qt.Key.Key_PageUp): "pageup",
+    int(Qt.Key.Key_PageDown): "pagedown",
+    int(Qt.Key.Key_Up): "up",
+    int(Qt.Key.Key_Down): "down",
+    int(Qt.Key.Key_Left): "left",
+    int(Qt.Key.Key_Right): "right",
+    int(Qt.Key.Key_BracketLeft): "[",
+    int(Qt.Key.Key_BracketRight): "]",
+    int(Qt.Key.Key_BraceLeft): "[",
+    int(Qt.Key.Key_BraceRight): "]",
+    int(Qt.Key.Key_Minus): "-",
+    int(Qt.Key.Key_Underscore): "-",
+    int(Qt.Key.Key_Equal): "=",
+    int(Qt.Key.Key_Plus): "+",
+    int(Qt.Key.Key_Semicolon): ";",
+    int(Qt.Key.Key_Colon): ":",
+    int(Qt.Key.Key_Apostrophe): "'",
+    int(Qt.Key.Key_QuoteDbl): '"',
+    int(Qt.Key.Key_QuoteLeft): "`",
+    int(Qt.Key.Key_AsciiTilde): "~",
+    int(Qt.Key.Key_Backslash): "\\",
+    int(Qt.Key.Key_Bar): "|",
+    int(Qt.Key.Key_Comma): ",",
+    int(Qt.Key.Key_Less): "<",
+    int(Qt.Key.Key_Period): ".",
+    int(Qt.Key.Key_Greater): ">",
+    int(Qt.Key.Key_Slash): "/",
+    int(Qt.Key.Key_Question): "?",
+}
+
+
+def _qt_event_to_shortcut(event: QKeyEvent) -> str | None:
+    key = event.key()
+    if key in _QT_MODIFIER_KEYS or key == Qt.Key.Key_unknown:
+        return None
+
+    mods: list[str] = []
+    qt_mods = event.modifiers()
+    if qt_mods & Qt.KeyboardModifier.ControlModifier:
+        mods.append("ctrl")
+    if qt_mods & Qt.KeyboardModifier.ShiftModifier:
+        mods.append("shift")
+    if qt_mods & Qt.KeyboardModifier.AltModifier:
+        mods.append("alt")
+    if qt_mods & Qt.KeyboardModifier.MetaModifier:
+        mods.append("super")
+
+    key_name = _QT_SPECIAL_KEY_NAMES.get(int(key))
+    if key_name is None:
+        key_name = QKeySequence(key).toString(QKeySequence.SequenceFormat.PortableText)
+    if not key_name:
+        key_name = event.text()
+    return format_recorded_shortcut(mods, key_name)
+
+
+class ShortcutRecordButton(QPushButton):
+    """Button that captures a real keyboard chord and emits a canonical shortcut."""
+
+    shortcut_recorded = Signal(str)
+    recording_feedback = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("Record", parent)
+        self._recording = False
+        self.setToolTip("Click and press a keyboard shortcut (Esc to cancel)")
+        self.setMinimumWidth(92)
+        self.clicked.connect(self._toggle_recording)
+
+    def _set_recording(self, active: bool) -> None:
+        self._recording = active
+        self.setText("Press keys..." if active else "Record")
+        self.setProperty("role", "recording" if active else "")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        if active:
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
+            self.recording_feedback.emit("Recording shortcut — press keys or Esc to cancel.")
+
+    def _toggle_recording(self) -> None:
+        self._set_recording(not self._recording)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self._recording:
+            super().keyPressEvent(event)
+            return
+
+        if event.key() == Qt.Key.Key_Escape and not event.modifiers():
+            self._set_recording(False)
+            self.recording_feedback.emit("Shortcut recording cancelled.")
+            event.accept()
+            return
+
+        if event.key() in _QT_MODIFIER_KEYS:
+            event.accept()
+            return
+
+        shortcut = _qt_event_to_shortcut(event)
+        self._set_recording(False)
+        if shortcut is None:
+            self.recording_feedback.emit(
+                "Key not supported for remapping; choose a preset or standard key."
+            )
+        else:
+            self.shortcut_recorded.emit(shortcut)
+            self.recording_feedback.emit(f"Recorded shortcut: {shortcut}")
+        event.accept()
+
+    def focusOutEvent(self, event: object) -> None:
+        if self._recording:
+            self._set_recording(False)
+        super().focusOutEvent(event)  # type: ignore[arg-type]
 
 
 def _populate_action_combo(
@@ -70,7 +226,7 @@ def _populate_action_combo(
 ) -> None:
     combo.clear()
     for label, action_value in presets:
-        combo.addItem(f"{label}  [{action_value}]", action_value)
+        combo.addItem(f"{label}  ({action_value})", action_value)
     combo.addItem("Custom...", "__custom__")
 
 
@@ -87,31 +243,6 @@ def _sync_combo_to_action(combo: QComboBox, value: str) -> None:
     combo.blockSignals(False)
 
 
-_PANEL_STYLESHEET = """
-QGroupBox {
-    border: 1px solid #484f58;
-    border-radius: 6px;
-    margin-top: 12px;
-    padding: 12px 10px 10px 10px;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 10px;
-    padding: 0 6px;
-    font-weight: 600;
-}
-QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QListWidget {
-    border: 1px solid #484f58;
-    border-radius: 4px;
-    padding: 4px 6px;
-}
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QListWidget:focus {
-    border: 1px solid #2b7de9;
-}
-"""
-
-
 class KamvasMainWindow(QMainWindow):
     """Configuration, display mapping, diagnostics, and read-only pressure panel."""
 
@@ -119,13 +250,17 @@ class KamvasMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("kamvas-bridge — Huion Kamvas 13 Gen 3")
         self.setWindowIcon(build_tray_icon())
-        self.resize(960, 620)
-        self.setStyleSheet(_PANEL_STYLESHEET)
+        self.resize(1020, 660)
 
         self._quitting = False
+        self._theme: ThemeName = load_gui_theme()
         self._editable, self._config_path = self._load_initial_config()
         self._current_control = "BTN_0"
         self._updating_widgets = False
+        self._live_dial_indices: dict[str, int | None] = {
+            "top_dial": None,
+            "bottom_dial": None,
+        }
 
         self._pressure_thread = PressureMonitorThread(self)
         self._pressure_thread.pressure_changed.connect(self._on_pressure_changed)
@@ -136,6 +271,18 @@ class KamvasMainWindow(QMainWindow):
         self._tabs.addTab(self._build_display_tab(), "Display")
         self._tabs.addTab(self._build_diagnostics_tab(), "Diagnostics && Pressure")
         self._tabs.currentChanged.connect(self._on_tab_changed)
+
+        # Discrete Light / Dark toggle in the top-right corner of the tab bar.
+        self._theme_btn = QPushButton()
+        self._theme_btn.setProperty("role", "themeToggle")
+        self._theme_btn.setToolTip("Switch between Light and Dark theme")
+        self._theme_btn.clicked.connect(self._toggle_theme)
+        corner_wrap = QWidget()
+        corner_layout = QHBoxLayout(corner_wrap)
+        corner_layout.setContentsMargins(0, 0, 4, 2)
+        corner_layout.addWidget(self._theme_btn)
+        self._tabs.setCornerWidget(corner_wrap, Qt.Corner.TopRightCorner)
+
         self.setCentralWidget(self._tabs)
 
         self._tray: KamvasTrayIcon | None = None
@@ -150,13 +297,15 @@ class KamvasMainWindow(QMainWindow):
 
         self._live_timer = QTimer(self)
         self._live_timer.setInterval(2000)
-        self._live_timer.timeout.connect(self._refresh_live_banner)
+        self._live_timer.timeout.connect(self._refresh_live_state)
         self._live_timer.start()
 
+        self._apply_theme(self._theme, persist=False)
+        self._refresh_overview()
         self._select_control("BTN_0")
         self._refresh_monitors()
         self._refresh_diagnostics()
-        self._refresh_live_banner()
+        self._refresh_live_state()
         self.statusBar().showMessage(f"Config: {self._config_path}")
 
     def _load_initial_config(self) -> tuple[EditableConfig, object]:
@@ -172,26 +321,89 @@ class KamvasMainWindow(QMainWindow):
 
             return EditableConfig.from_remapper_config(default_config()), user_config_path()
 
+    def _apply_theme(self, theme: ThemeName, *, persist: bool = True) -> None:
+        self._theme = theme
+        app = QApplication.instance()
+        qss = build_stylesheet(theme)
+        if app is not None:
+            app.setStyleSheet(qss)
+        else:
+            self.setStyleSheet(qss)
+        self._tablet.set_theme(theme)
+        self._theme_btn.setText("Theme: Dark" if theme == "dark" else "Theme: Light")
+        if self._current_control in ("top_dial", "bottom_dial"):
+            self._rebuild_mode_list(select_row=max(0, self._mode_list.currentRow()))
+        if persist:
+            save_gui_theme(theme)
+
+    def _toggle_theme(self) -> None:
+        next_theme: ThemeName = "dark" if self._theme == "light" else "light"
+        self._apply_theme(next_theme, persist=True)
+
     # --- Tab 1: Controls & Dials ---
 
     def _build_controls_tab(self) -> QWidget:
         root = QWidget()
         outer = QVBoxLayout(root)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(10)
+
+        # Live status header bar
+        banner_row = QHBoxLayout()
+        self._status_badge = QLabel("Checking...")
+        self._status_badge.setProperty("role", "badgeMuted")
+        banner_row.addWidget(self._status_badge)
 
         self._live_banner = QLabel("Daemon status: checking...")
-        self._live_banner.setStyleSheet("font-weight: 600; padding: 2px 0;")
-        outer.addWidget(self._live_banner)
+        self._live_banner.setProperty("role", "muted")
+        banner_row.addWidget(self._live_banner, 1)
+        outer.addLayout(banner_row)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        # Left column: interactive Kamvas schematic + clickable Overview summary list
+        left_col = QWidget()
+        left_layout = QVBoxLayout(left_col)
+        left_layout.setContentsMargins(0, 0, 6, 0)
+        left_layout.setSpacing(8)
+
         self._tablet = KamvasTabletWidget()
         self._tablet.control_selected.connect(self._select_control)
-        splitter.addWidget(self._tablet)
+        left_layout.addWidget(self._tablet, 3)
 
+        overview_group = QGroupBox("Control Overview")
+        overview_layout = QVBoxLayout(overview_group)
+        overview_layout.setContentsMargins(6, 6, 6, 6)
+        self._overview_list = QListWidget()
+        self._overview_list.setMinimumHeight(150)
+        self._overview_list.currentRowChanged.connect(self._on_overview_selected)
+        overview_layout.addWidget(self._overview_list)
+        left_layout.addWidget(overview_group, 2)
+        splitter.addWidget(left_col)
+
+        # Right column: contextual editor
         editor_container = QWidget()
         editor_layout = QVBoxLayout(editor_container)
+        editor_layout.setContentsMargins(8, 0, 0, 0)
+        editor_layout.setSpacing(8)
+
+        header_row = QHBoxLayout()
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
         self._control_title = QLabel()
-        self._control_title.setStyleSheet("font-size: 14px; font-weight: 600;")
-        editor_layout.addWidget(self._control_title)
+        self._control_title.setProperty("role", "title")
+        self._control_subtitle = QLabel()
+        self._control_subtitle.setProperty("role", "muted")
+        title_col.addWidget(self._control_title)
+        title_col.addWidget(self._control_subtitle)
+        header_row.addLayout(title_col, 1)
+
+        self._partner_btn = QPushButton()
+        self._partner_btn.setProperty("role", "link")
+        self._partner_btn.clicked.connect(self._jump_to_partner)
+        self._partner_btn.setVisible(False)
+        header_row.addWidget(self._partner_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        editor_layout.addLayout(header_row)
 
         self._editor_stack = QStackedWidget()
         self._editor_stack.addWidget(self._build_button_editor())
@@ -205,7 +417,9 @@ class KamvasMainWindow(QMainWindow):
 
         # Global options + Save bar
         footer = QHBoxLayout()
-        self._notifications_check = QCheckBox("Show desktop OSD notification on dial mode switch")
+        self._notifications_check = QCheckBox(
+            "Show desktop OSD notification when cycling dial modes"
+        )
         self._notifications_check.setChecked(self._editable.notifications_enabled)
         self._notifications_check.toggled.connect(self._on_notifications_toggled)
         footer.addWidget(self._notifications_check)
@@ -216,51 +430,76 @@ class KamvasMainWindow(QMainWindow):
         footer.addWidget(reload_btn)
 
         save_btn = QPushButton("Save && Apply")
+        save_btn.setProperty("role", "primary")
         save_btn.setDefault(True)
         save_btn.clicked.connect(self._save_and_apply)
         footer.addWidget(save_btn)
         outer.addLayout(footer)
 
         comment_note = QLabel(
-            "Note: saving through the GUI writes a clean config.toml and may remove manual comments."
+            "Note: saving through the GUI rewrites config.toml cleanly and may remove manual comments."
         )
-        comment_note.setStyleSheet("color: gray; font-size: 11px;")
+        comment_note.setProperty("role", "muted")
         outer.addWidget(comment_note)
         return root
 
     def _build_button_editor(self) -> QWidget:
+        wrapper = QWidget()
+        wrap_layout = QVBoxLayout(wrapper)
+        wrap_layout.setContentsMargins(0, 0, 0, 0)
+
         panel = QGroupBox("Button Action")
         form = QFormLayout(panel)
+        form.setSpacing(10)
 
         self._btn_preset = QComboBox()
         _populate_action_combo(self._btn_preset, BUTTON_ACTION_PRESETS)
         self._btn_preset.currentIndexChanged.connect(self._on_button_preset_changed)
-        form.addRow("Preset:", self._btn_preset)
+        form.addRow("Action preset:", self._btn_preset)
 
+        custom_row = QHBoxLayout()
         self._btn_custom = QLineEdit()
-        self._btn_custom.setPlaceholderText("e.g. ctrl+z, hold:space, middle_click")
+        self._btn_custom.setProperty("role", "code")
+        self._btn_custom.setPlaceholderText("ctrl+z, hold:space, middle_click...")
         self._btn_custom.textEdited.connect(self._on_button_custom_edited)
-        form.addRow("Action:", self._btn_custom)
+        custom_row.addWidget(self._btn_custom, 1)
+
+        self._btn_record = ShortcutRecordButton()
+        self._btn_record.shortcut_recorded.connect(self._on_button_shortcut_recorded)
+        self._btn_record.recording_feedback.connect(self._show_status_message)
+        custom_row.addWidget(self._btn_record)
+        form.addRow("Shortcut / code:", custom_row)
 
         hint = QLabel(
-            "Supports shortcuts (ctrl+shift+z), hold actions (hold:space, hold:alt), "
-            "mouse clicks (middle_click, right_click), and dial cycling (cycle_top_dial, cycle_bottom_dial)."
+            "Pick a preset above, click Record to capture a keyboard shortcut, or type an "
+            "action code directly (e.g. hold:space, middle_click, cycle_top_dial)."
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: gray; font-size: 11px;")
+        hint.setProperty("role", "muted")
         form.addRow(hint)
-        return panel
+
+        wrap_layout.addWidget(panel)
+        wrap_layout.addStretch(1)
+        return wrapper
 
     def _build_dial_editor(self) -> QWidget:
+        wrapper = QWidget()
+        wrap_layout = QVBoxLayout(wrapper)
+        wrap_layout.setContentsMargins(0, 0, 0, 0)
+
         panel = QGroupBox("Dial Modes")
         layout = QVBoxLayout(panel)
+        layout.setSpacing(10)
 
         list_row = QHBoxLayout()
         self._mode_list = QListWidget()
+        self._mode_list.setMinimumHeight(88)
+        self._mode_list.setMaximumHeight(136)
         self._mode_list.currentRowChanged.connect(self._on_mode_selected)
         list_row.addWidget(self._mode_list, 1)
 
         btn_col = QVBoxLayout()
+        btn_col.setSpacing(5)
         add_btn = QPushButton("Add")
         add_btn.clicked.connect(self._add_dial_mode)
         remove_btn = QPushButton("Remove")
@@ -276,53 +515,128 @@ class KamvasMainWindow(QMainWindow):
         layout.addLayout(list_row)
 
         form = QFormLayout()
+        form.setSpacing(8)
         self._mode_name = QLineEdit()
         self._mode_name.textEdited.connect(self._on_mode_fields_changed)
         form.addRow("Mode name:", self._mode_name)
 
+        # Clockwise: preset dropdown + compact code/record row
+        cw_block = QVBoxLayout()
+        cw_block.setSpacing(4)
         self._cw_preset = QComboBox()
         _populate_action_combo(self._cw_preset, DIAL_ACTION_PRESETS)
         self._cw_preset.currentIndexChanged.connect(
             lambda: self._on_dial_preset_changed(self._cw_preset, self._cw_custom)
         )
-        form.addRow("Clockwise preset:", self._cw_preset)
-
+        cw_block.addWidget(self._cw_preset)
+        cw_code_row = QHBoxLayout()
         self._cw_custom = QLineEdit()
+        self._cw_custom.setProperty("role", "code")
         self._cw_custom.textEdited.connect(self._on_mode_fields_changed)
-        form.addRow("Clockwise action:", self._cw_custom)
+        cw_code_row.addWidget(self._cw_custom, 1)
+        self._cw_record = ShortcutRecordButton()
+        self._cw_record.shortcut_recorded.connect(
+            lambda sc: self._on_dial_shortcut_recorded(self._cw_custom, sc)
+        )
+        self._cw_record.recording_feedback.connect(self._show_status_message)
+        cw_code_row.addWidget(self._cw_record)
+        cw_block.addLayout(cw_code_row)
+        form.addRow("Clockwise:", cw_block)
 
+        # Counterclockwise: preset dropdown + compact code/record row
+        ccw_block = QVBoxLayout()
+        ccw_block.setSpacing(4)
         self._ccw_preset = QComboBox()
         _populate_action_combo(self._ccw_preset, DIAL_ACTION_PRESETS)
         self._ccw_preset.currentIndexChanged.connect(
             lambda: self._on_dial_preset_changed(self._ccw_preset, self._ccw_custom)
         )
-        form.addRow("Counterclockwise preset:", self._ccw_preset)
-
+        ccw_block.addWidget(self._ccw_preset)
+        ccw_code_row = QHBoxLayout()
         self._ccw_custom = QLineEdit()
+        self._ccw_custom.setProperty("role", "code")
         self._ccw_custom.textEdited.connect(self._on_mode_fields_changed)
-        form.addRow("Counterclockwise action:", self._ccw_custom)
+        ccw_code_row.addWidget(self._ccw_custom, 1)
+        self._ccw_record = ShortcutRecordButton()
+        self._ccw_record.shortcut_recorded.connect(
+            lambda sc: self._on_dial_shortcut_recorded(self._ccw_custom, sc)
+        )
+        self._ccw_record.recording_feedback.connect(self._show_status_message)
+        ccw_code_row.addWidget(self._ccw_record)
+        ccw_block.addLayout(ccw_code_row)
+        form.addRow("Counterclockwise:", ccw_block)
 
+        step_block = QVBoxLayout()
+        step_block.setSpacing(3)
         self._step_spin = QSpinBox()
         self._step_spin.setRange(1, 20)
-        self._step_spin.setToolTip("Emit one action every N dial clicks.")
+        self._step_spin.setMaximumWidth(90)
         self._step_spin.valueChanged.connect(self._on_mode_fields_changed)
-        form.addRow("Step divisor:", self._step_spin)
+        step_block.addWidget(self._step_spin)
+        step_hint = QLabel("1 = trigger every click · 2 = trigger every 2 clicks")
+        step_hint.setProperty("role", "muted")
+        step_block.addWidget(step_hint)
+        form.addRow("Step divisor:", step_block)
 
         layout.addLayout(form)
-        return panel
+        wrap_layout.addWidget(panel)
+        wrap_layout.addStretch(1)
+        return wrapper
 
     def _active_dial_modes(self) -> list[EditableDialMode]:
         if self._current_control == "top_dial":
             return self._editable.top_dial_modes
         return self._editable.bottom_dial_modes
 
+    def _refresh_overview(self) -> None:
+        rows = summarize_controls(self._editable)
+        tooltips: dict[str, str] = {}
+        self._overview_list.blockSignals(True)
+        self._overview_list.clear()
+        selected_row = 0
+        for index, (control_id, label, summary) in enumerate(rows):
+            item = QListWidgetItem(f"{label}  —  {summary}")
+            item.setData(Qt.ItemDataRole.UserRole, control_id)
+            self._overview_list.addItem(item)
+            tooltips[control_id] = f"{label}\n{summary}"
+            if control_id == self._current_control:
+                selected_row = index
+        self._overview_list.setCurrentRow(selected_row)
+        self._overview_list.blockSignals(False)
+        self._tablet.set_control_tooltips(tooltips)
+
+    def _on_overview_selected(self, row: int) -> None:
+        if self._updating_widgets or row < 0:
+            return
+        item = self._overview_list.item(row)
+        if item is None:
+            return
+        control_id = str(item.data(Qt.ItemDataRole.UserRole))
+        if control_id != self._current_control:
+            self._select_control(control_id)
+
     def _select_control(self, control_id: str) -> None:
         self._current_control = control_id
         self._tablet.set_selected_control(control_id)
-        self._control_title.setText(CONTROL_TITLES.get(control_id, control_id))
+        title, subtitle = CONTROL_META.get(control_id, (control_id, ""))
+        self._control_title.setText(title)
+        self._control_subtitle.setText(subtitle)
+
+        partner = CONTROL_PARTNER_LINKS.get(control_id)
+        if partner is not None:
+            self._partner_btn.setText(partner[1])
+            self._partner_btn.setVisible(True)
+        else:
+            self._partner_btn.setVisible(False)
 
         self._updating_widgets = True
         try:
+            for row in range(self._overview_list.count()):
+                item = self._overview_list.item(row)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole) == control_id:
+                    self._overview_list.setCurrentRow(row)
+                    break
+
             if control_id.startswith("BTN_"):
                 self._editor_stack.setCurrentIndex(0)
                 value = self._editable.buttons.get(control_id, "disabled")
@@ -334,12 +648,28 @@ class KamvasMainWindow(QMainWindow):
         finally:
             self._updating_widgets = False
 
+    def _jump_to_partner(self) -> None:
+        partner = CONTROL_PARTNER_LINKS.get(self._current_control)
+        if partner is not None:
+            self._select_control(partner[0])
+
+    def _mode_item_text(self, index: int, mode: EditableDialMode) -> str:
+        live_idx = self._live_dial_indices.get(self._current_control)
+        active_suffix = "   [ACTIVE]" if live_idx == index else ""
+        return f"{index + 1}. {mode.name} (step={mode.step}){active_suffix}"
+
     def _rebuild_mode_list(self, *, select_row: int) -> None:
         modes = self._active_dial_modes()
+        live_idx = self._live_dial_indices.get(self._current_control)
+        palette = get_palette(self._theme)
+
         self._mode_list.blockSignals(True)
         self._mode_list.clear()
         for index, mode in enumerate(modes):
-            self._mode_list.addItem(f"{index + 1}. {mode.name} (step={mode.step})")
+            item = QListWidgetItem(self._mode_item_text(index, mode))
+            if live_idx == index:
+                item.setForeground(QBrush(QColor(palette.active_fg)))
+            self._mode_list.addItem(item)
         self._mode_list.blockSignals(False)
         if modes:
             clamped = max(0, min(select_row, len(modes) - 1))
@@ -375,12 +705,20 @@ class KamvasMainWindow(QMainWindow):
             return
         self._btn_custom.setText(data)
         self._editable.buttons[self._current_control] = data
+        self._refresh_overview()
 
     def _on_button_custom_edited(self, text: str) -> None:
         if self._updating_widgets:
             return
         self._editable.buttons[self._current_control] = text
         _sync_combo_to_action(self._btn_preset, text)
+        self._refresh_overview()
+
+    def _on_button_shortcut_recorded(self, shortcut: str) -> None:
+        self._btn_custom.setText(shortcut)
+        self._editable.buttons[self._current_control] = shortcut
+        _sync_combo_to_action(self._btn_preset, shortcut)
+        self._refresh_overview()
 
     def _on_dial_preset_changed(self, combo: QComboBox, edit: QLineEdit) -> None:
         if self._updating_widgets:
@@ -390,6 +728,10 @@ class KamvasMainWindow(QMainWindow):
             edit.setFocus()
             return
         edit.setText(data)
+        self._on_mode_fields_changed()
+
+    def _on_dial_shortcut_recorded(self, edit: QLineEdit, shortcut: str) -> None:
+        edit.setText(shortcut)
         self._on_mode_fields_changed()
 
     def _on_mode_fields_changed(self) -> None:
@@ -408,7 +750,8 @@ class KamvasMainWindow(QMainWindow):
         _sync_combo_to_action(self._ccw_preset, mode.counterclockwise)
         item = self._mode_list.item(row)
         if item is not None:
-            item.setText(f"{row + 1}. {mode.name} (step={mode.step})")
+            item.setText(self._mode_item_text(row, mode))
+        self._refresh_overview()
 
     def _add_dial_mode(self) -> None:
         modes = self._active_dial_modes()
@@ -421,6 +764,7 @@ class KamvasMainWindow(QMainWindow):
             )
         )
         self._rebuild_mode_list(select_row=len(modes) - 1)
+        self._refresh_overview()
 
     def _remove_dial_mode(self) -> None:
         modes = self._active_dial_modes()
@@ -433,6 +777,7 @@ class KamvasMainWindow(QMainWindow):
         if 0 <= row < len(modes):
             modes.pop(row)
             self._rebuild_mode_list(select_row=max(0, row - 1))
+            self._refresh_overview()
 
     def _move_dial_mode(self, delta: int) -> None:
         modes = self._active_dial_modes()
@@ -441,9 +786,13 @@ class KamvasMainWindow(QMainWindow):
         if 0 <= row < len(modes) and 0 <= target < len(modes):
             modes[row], modes[target] = modes[target], modes[row]
             self._rebuild_mode_list(select_row=target)
+            self._refresh_overview()
 
     def _on_notifications_toggled(self, checked: bool) -> None:
         self._editable.notifications_enabled = checked
+
+    def _show_status_message(self, message: str) -> None:
+        self.statusBar().showMessage(message, 4000)
 
     def _reload_from_disk(self) -> None:
         try:
@@ -452,6 +801,7 @@ class KamvasMainWindow(QMainWindow):
             QMessageBox.critical(self, "Config Error", str(error))
             return
         self._notifications_check.setChecked(self._editable.notifications_enabled)
+        self._refresh_overview()
         self._select_control(self._current_control)
         self.statusBar().showMessage(f"Reloaded from {self._config_path}", 4000)
 
@@ -469,14 +819,14 @@ class KamvasMainWindow(QMainWindow):
         self.statusBar().showMessage(f"Saved {saved_path} — {detail}", 6000)
         if not ok:
             QMessageBox.information(self, "Configuration Saved", detail)
-        self._refresh_live_banner()
+        self._refresh_live_state()
         if self._tray is not None:
             self._tray.refresh_state()
 
     def _reload_daemon_only(self) -> None:
         _, detail = signal_daemon_reload()
         self.statusBar().showMessage(detail, 5000)
-        self._refresh_live_banner()
+        self._refresh_live_state()
         if self._tray is not None:
             self._tray.refresh_state()
 
@@ -485,9 +835,16 @@ class KamvasMainWindow(QMainWindow):
     def _build_display_tab(self) -> QWidget:
         root = QWidget()
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
+
+        output_group = QGroupBox("Monitor Output")
+        output_layout = QVBoxLayout(output_group)
+        output_layout.setSpacing(8)
 
         self._compositor_label = QLabel("Detecting compositor...")
-        layout.addWidget(self._compositor_label)
+        self._compositor_label.setProperty("role", "muted")
+        output_layout.addWidget(self._compositor_label)
 
         row = QHBoxLayout()
         self._monitor_combo = QComboBox()
@@ -499,24 +856,27 @@ class KamvasMainWindow(QMainWindow):
         row.addWidget(refresh_btn)
 
         self._apply_hypr_btn = QPushButton("Apply Hyprland Mapping")
+        self._apply_hypr_btn.setProperty("role", "primary")
         self._apply_hypr_btn.clicked.connect(self._apply_hyprland_mapping)
         row.addWidget(self._apply_hypr_btn)
-        layout.addLayout(row)
+        output_layout.addLayout(row)
+        layout.addWidget(output_group)
 
         niri_group = QGroupBox("niri config.kdl snippet (~/.config/niri/config.kdl)")
         niri_layout = QVBoxLayout(niri_group)
+        niri_layout.setSpacing(8)
         niri_note = QLabel(
             "If your config.kdl already has an input { ... } block, merge only the "
             "tablet { ... } section inside it instead of adding a second input block."
         )
         niri_note.setWordWrap(True)
-        niri_note.setStyleSheet("color: #9aa5b5; font-size: 11px;")
+        niri_note.setProperty("role", "muted")
         niri_layout.addWidget(niri_note)
 
         self._niri_snippet = QPlainTextEdit()
         self._niri_snippet.setReadOnly(True)
-        self._niri_snippet.setStyleSheet("font-family: monospace;")
-        self._niri_snippet.setMaximumHeight(120)
+        self._niri_snippet.setProperty("role", "code")
+        self._niri_snippet.setMaximumHeight(124)
         niri_layout.addWidget(self._niri_snippet)
 
         copy_btn = QPushButton("Copy niri Snippet")
@@ -564,6 +924,12 @@ class KamvasMainWindow(QMainWindow):
     def _build_diagnostics_tab(self) -> QWidget:
         root = QWidget()
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+
+        diag_group = QGroupBox("System Diagnostics (doctor)")
+        diag_layout = QVBoxLayout(diag_group)
+        diag_layout.setSpacing(8)
 
         top_row = QHBoxLayout()
         self._diag_summary = QLabel("Running diagnostics...")
@@ -573,16 +939,19 @@ class KamvasMainWindow(QMainWindow):
         refresh_btn = QPushButton("Refresh doctor")
         refresh_btn.clicked.connect(self._refresh_diagnostics)
         top_row.addWidget(refresh_btn)
-        layout.addLayout(top_row)
+        diag_layout.addLayout(top_row)
 
         self._doctor_output = QPlainTextEdit()
         self._doctor_output.setReadOnly(True)
-        self._doctor_output.setStyleSheet("font-family: monospace; font-size: 11px;")
-        layout.addWidget(self._doctor_output, 1)
+        self._doctor_output.setProperty("role", "code")
+        diag_layout.addWidget(self._doctor_output, 1)
+        layout.addWidget(diag_group, 1)
 
         pressure_group = QGroupBox("Live Pen Pressure (Read-only, no evdev grab)")
         p_layout = QVBoxLayout(pressure_group)
+        p_layout.setSpacing(6)
         self._pressure_status = QLabel("Open this tab to monitor stylus pressure.")
+        self._pressure_status.setProperty("role", "muted")
         self._pressure_bar = QProgressBar()
         self._pressure_bar.setRange(0, 8191)
         self._pressure_bar.setValue(0)
@@ -600,23 +969,49 @@ class KamvasMainWindow(QMainWindow):
             if snap.keypad_paths
             else "NOT FOUND"
         )
-        svc_label = f"ACTIVE ({snap.service_state})" if snap.service_active else snap.service_state
+        svc_label = (
+            f"ACTIVE ({snap.service_state})" if snap.service_active else snap.service_state
+        )
         self._diag_summary.setText(
-            f"HID-BPF: {bpf_label}  |  Keypad: {keypad_label}  |  Service: {svc_label}"
+            f"HID-BPF: {bpf_label}  ·  Keypad: {keypad_label}  ·  Service: {svc_label}"
         )
         self._doctor_output.setPlainText(snap.raw_output)
 
-    def _refresh_live_banner(self) -> None:
+    def _set_badge_role(self, label: QLabel, role: str, text: str) -> None:
+        label.setText(text)
+        if label.property("role") != role:
+            label.setProperty("role", role)
+            label.style().unpolish(label)
+            label.style().polish(label)
+
+    def _refresh_live_state(self) -> None:
         live = read_live_state_summary()
+        prev_indices = dict(self._live_dial_indices)
+
         if not live.running:
-            self._live_banner.setText("Daemon: stopped (edit and save config anytime)")
-            return
-        conn = "connected" if live.connected else "waiting for tablet"
-        top = live.top_dial.format_label() if live.top_dial else "—"
-        bottom = live.bottom_dial.format_label() if live.bottom_dial else "—"
-        self._live_banner.setText(
-            f"Daemon PID {live.pid} ({conn})  |  Top Dial: {top}  |  Bottom Dial: {bottom}"
-        )
+            self._live_dial_indices = {"top_dial": None, "bottom_dial": None}
+            self._set_badge_role(self._status_badge, "badgeMuted", "DAEMON STOPPED")
+            self._live_banner.setText("Edit and save config anytime.")
+        else:
+            self._live_dial_indices = {
+                "top_dial": live.top_dial.mode_index if live.top_dial else None,
+                "bottom_dial": live.bottom_dial.mode_index if live.bottom_dial else None,
+            }
+            if live.connected:
+                self._set_badge_role(self._status_badge, "badgeActive", "ACTIVE · CONNECTED")
+            else:
+                self._set_badge_role(self._status_badge, "badgeMuted", "RUNNING · WAITING")
+            top = live.top_dial.format_label() if live.top_dial else "—"
+            bottom = live.bottom_dial.format_label() if live.bottom_dial else "—"
+            self._live_banner.setText(
+                f"PID {live.pid}  ·  Top Dial: {top}  ·  Bottom Dial: {bottom}"
+            )
+
+        if (
+            self._live_dial_indices != prev_indices
+            and self._current_control in ("top_dial", "bottom_dial")
+        ):
+            self._rebuild_mode_list(select_row=max(0, self._mode_list.currentRow()))
 
     # --- Pressure monitor lifecycle (strictly active only while Tab 3 is visible) ---
 
