@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import signal
 import sys
 
 from PySide6.QtCore import Qt, QTimer
@@ -86,6 +87,31 @@ def _sync_combo_to_action(combo: QComboBox, value: str) -> None:
     combo.blockSignals(False)
 
 
+_PANEL_STYLESHEET = """
+QGroupBox {
+    border: 1px solid #484f58;
+    border-radius: 6px;
+    margin-top: 12px;
+    padding: 12px 10px 10px 10px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    padding: 0 6px;
+    font-weight: 600;
+}
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QListWidget {
+    border: 1px solid #484f58;
+    border-radius: 4px;
+    padding: 4px 6px;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QListWidget:focus {
+    border: 1px solid #2b7de9;
+}
+"""
+
+
 class KamvasMainWindow(QMainWindow):
     """Configuration, display mapping, diagnostics, and read-only pressure panel."""
 
@@ -93,7 +119,8 @@ class KamvasMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("kamvas-bridge — Huion Kamvas 13 Gen 3")
         self.setWindowIcon(build_tray_icon())
-        self.resize(860, 580)
+        self.resize(960, 620)
+        self.setStyleSheet(_PANEL_STYLESHEET)
 
         self._quitting = False
         self._editable, self._config_path = self._load_initial_config()
@@ -105,9 +132,9 @@ class KamvasMainWindow(QMainWindow):
         self._pressure_thread.status_changed.connect(self._on_pressure_status)
 
         self._tabs = QTabWidget()
-        self._tabs.addTab(self._build_controls_tab(), "Controls & Dials")
+        self._tabs.addTab(self._build_controls_tab(), "Controls && Dials")
         self._tabs.addTab(self._build_display_tab(), "Display")
-        self._tabs.addTab(self._build_diagnostics_tab(), "Diagnostics & Pressure")
+        self._tabs.addTab(self._build_diagnostics_tab(), "Diagnostics && Pressure")
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self.setCentralWidget(self._tabs)
 
@@ -172,8 +199,8 @@ class KamvasMainWindow(QMainWindow):
         editor_layout.addWidget(self._editor_stack, 1)
 
         splitter.addWidget(editor_container)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(1, 6)
         outer.addWidget(splitter, 1)
 
         # Global options + Save bar
@@ -478,8 +505,17 @@ class KamvasMainWindow(QMainWindow):
 
         niri_group = QGroupBox("niri config.kdl snippet (~/.config/niri/config.kdl)")
         niri_layout = QVBoxLayout(niri_group)
+        niri_note = QLabel(
+            "If your config.kdl already has an input { ... } block, merge only the "
+            "tablet { ... } section inside it instead of adding a second input block."
+        )
+        niri_note.setWordWrap(True)
+        niri_note.setStyleSheet("color: #9aa5b5; font-size: 11px;")
+        niri_layout.addWidget(niri_note)
+
         self._niri_snippet = QPlainTextEdit()
         self._niri_snippet.setReadOnly(True)
+        self._niri_snippet.setStyleSheet("font-family: monospace;")
         self._niri_snippet.setMaximumHeight(120)
         niri_layout.addWidget(self._niri_snippet)
 
@@ -499,9 +535,9 @@ class KamvasMainWindow(QMainWindow):
         self._monitor_combo.clear()
         for output in discovery.outputs:
             self._monitor_combo.addItem(output)
-        self._apply_hypr_btn.setEnabled(
-            discovery.compositor == "hyprland" and bool(discovery.outputs)
-        )
+        is_hyprland = discovery.compositor == "hyprland"
+        self._apply_hypr_btn.setVisible(is_hyprland)
+        self._apply_hypr_btn.setEnabled(is_hyprland and bool(discovery.outputs))
         self._update_niri_snippet(self._monitor_combo.currentText())
 
     def _update_niri_snippet(self, output: str) -> None:
@@ -645,6 +681,27 @@ def run_gui_app(*, start_minimized: bool = False) -> int:
     app.setQuitOnLastWindowClosed(not QSystemTrayIcon.isSystemTrayAvailable())
 
     window = KamvasMainWindow()
+    interrupted = False
+
+    def _handle_sigint(_signum: int, _frame: object) -> None:
+        nonlocal interrupted
+        interrupted = True
+        window.quit_gui()
+
+    previous_sigint = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, _handle_sigint)
+
+    # Periodic no-op timer lets Python process pending SIGINT while inside Qt's C++ event loop.
+    signal_timer = QTimer()
+    signal_timer.setInterval(250)
+    signal_timer.timeout.connect(lambda: None)
+    signal_timer.start()
+
     if not start_minimized:
         window.show()
-    return int(app.exec())
+    try:
+        exit_code = int(app.exec())
+    finally:
+        signal_timer.stop()
+        signal.signal(signal.SIGINT, previous_sigint)
+    return 130 if interrupted else exit_code
