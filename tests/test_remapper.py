@@ -3,12 +3,19 @@ import os
 import signal
 import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from kamvas_bridge.actions import (
+    BTN_LEFT,
+    BTN_MIDDLE,
+    BTN_RIGHT,
+    KEY_SPACE,
     ActionEmitter,
     ActionInvocation,
     DisabledAction,
+    HoldAction,
     KeyboardShortcutAction,
     ScrollAction,
     parse_action,
@@ -24,7 +31,6 @@ from kamvas_bridge.remapper import (
     BTN_0,
     BTN_1,
     BTN_6,
-    BTN_LEFT,
     EV_KEY,
     EV_REL,
     REL_HWHEEL,
@@ -36,8 +42,10 @@ from kamvas_bridge.remapper import (
     _acquire_instance_lock,
     _create_virtual_devices,
     _format_dial_summary,
+    _forward_device,
     _run_hotplug_session,
 )
+from kamvas_bridge.runtime_state import RuntimeState
 
 
 class FakeUInput:
@@ -137,8 +145,78 @@ class RemapperTests(unittest.TestCase):
         self.assertNotEqual(
             pointer.properties["product"], keyboard.properties["product"]
         )
-        self.assertEqual(pointer.capabilities[EV_KEY], [BTN_LEFT])
+        self.assertEqual(
+            pointer.capabilities[EV_KEY], [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]
+        )
         self.assertNotIn(EV_REL, keyboard.capabilities)
+
+    def test_hold_button_translates_press_and_release_and_ignores_autorepeat(self) -> None:
+        config = parse_config('[buttons]\nBTN_1 = "hold:space"\n')
+        translator = EventTranslator(config)
+
+        pressed = translator.translate(EV_KEY, BTN_1, 1)
+        repeated = translator.translate(EV_KEY, BTN_1, 2)
+        released = translator.translate(EV_KEY, BTN_1, 0)
+
+        self.assertEqual(
+            pressed,
+            ActionInvocation(
+                HoldAction("keyboard", (KEY_SPACE,)), phase="press", source="BTN_1"
+            ),
+        )
+        self.assertIsNone(repeated)
+        self.assertEqual(
+            released,
+            ActionInvocation(
+                HoldAction("keyboard", (KEY_SPACE,)), phase="release", source="BTN_1"
+            ),
+        )
+
+    def test_forward_device_releases_active_holds_on_disconnect(self) -> None:
+        events_recorded: list[tuple[int, int, int] | tuple[str]] = []
+
+        class RecordingOutput:
+            def write(self, event_type: int, code: int, value: int) -> None:
+                events_recorded.append((event_type, code, value))
+
+            def syn(self) -> None:
+                events_recorded.append(("syn",))
+
+        class DisconnectingDevice:
+            def __init__(self, path: str) -> None:
+                self.path = path
+                self.closed = False
+
+            async def async_read_loop(self):
+                yield SimpleNamespace(type=EV_KEY, code=BTN_1, value=1)
+                raise OSError("device disconnected")
+
+            def close(self) -> None:
+                self.closed = True
+
+        config = parse_config('[buttons]\nBTN_1 = "hold:space"\n')
+        state = RuntimeState()
+        emitter = ActionEmitter(RecordingOutput(), RecordingOutput(), state=state)
+
+        asyncio.run(
+            _forward_device(
+                Path("/dev/input/event99"),
+                emitter,
+                EventTranslator(config),
+                DisconnectingDevice,
+            )
+        )
+
+        self.assertFalse(state.has_active_holds())
+        self.assertEqual(
+            events_recorded,
+            [
+                (EV_KEY, KEY_SPACE, 1),
+                ("syn",),
+                (EV_KEY, KEY_SPACE, 0),
+                ("syn",),
+            ],
+        )
 
     def test_formats_dial_summary_from_configured_actions(self) -> None:
         config = parse_config(
@@ -179,19 +257,28 @@ class RemapperTests(unittest.TestCase):
         with patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}):
             self.assertIsNone(_acquire_instance_lock())
 
-    def test_hotplug_session_exits_cleanly_on_sigterm(self) -> None:
-        class DummyOutput:
+    def test_hotplug_session_exits_cleanly_on_sigterm_and_releases_holds(self) -> None:
+        keyboard_events: list[tuple[int, int, int] | tuple[str]] = []
+
+        class RecordingOutput:
             def write(self, event_type: int, code: int, value: int) -> None:
-                pass
+                keyboard_events.append((event_type, code, value))
 
             def syn(self) -> None:
-                pass
+                keyboard_events.append(("syn",))
+
+        state = RuntimeState()
+        emitter = ActionEmitter(RecordingOutput(), RecordingOutput(), state=state)
+        emitter.emit(
+            ActionInvocation(parse_action("hold:space"), phase="press", source="BTN_1")
+        )
+        self.assertTrue(state.has_active_holds())
 
         async def run_and_terminate() -> int:
             loop = asyncio.get_running_loop()
             loop.call_later(0.02, os.kill, os.getpid(), signal.SIGTERM)
             return await _run_hotplug_session(
-                ActionEmitter(DummyOutput(), DummyOutput()),
+                emitter,
                 EventTranslator(),
                 object,
                 scan_interval=1.0,
@@ -201,6 +288,16 @@ class RemapperTests(unittest.TestCase):
             status = asyncio.run(run_and_terminate())
 
         self.assertEqual(status, 0)
+        self.assertFalse(state.has_active_holds())
+        self.assertEqual(
+            keyboard_events,
+            [
+                (EV_KEY, KEY_SPACE, 1),
+                ("syn",),
+                (EV_KEY, KEY_SPACE, 0),
+                ("syn",),
+            ],
+        )
 
 
 if __name__ == "__main__":

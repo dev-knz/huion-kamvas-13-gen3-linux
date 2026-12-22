@@ -9,12 +9,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .actions import (
+    BTN_LEFT,
+    BTN_MIDDLE,
+    BTN_RIGHT,
     EV_KEY,
     EV_REL,
     REL_HWHEEL,
     REL_WHEEL,
     ActionEmitter,
     ActionInvocation,
+    HoldAction,
     SUPPORTED_KEY_CODES,
     format_action,
 )
@@ -27,6 +31,7 @@ from .diagnostics import (
     VIRTUAL_VENDOR_ID,
     _keypad_devices,
 )
+from .runtime_state import RuntimeState
 
 BTN_0 = 0x100
 BTN_1 = 0x101
@@ -35,7 +40,6 @@ BTN_3 = 0x103
 BTN_4 = 0x104
 BTN_5 = 0x105
 BTN_6 = 0x106
-BTN_LEFT = 0x110
 
 REL_X = 0x00
 REL_Y = 0x01
@@ -69,11 +73,23 @@ class EventTranslator:
     ) -> ActionInvocation | None:
         if event_type == EV_KEY:
             button_name = BUTTON_NAMES_BY_CODE.get(code)
+            if button_name is None:
+                return None
+            action = self.config.buttons[button_name]
+            if isinstance(action, HoldAction):
+                if value == 1:
+                    return ActionInvocation(action, phase="press", source=button_name)
+                if value == 0:
+                    return ActionInvocation(
+                        action, phase="release", source=button_name
+                    )
+                # Kernel autorepeat (value == 2) must not duplicate presses.
+                return None
             # Shortcuts fire once on the physical press. Releases and kernel
             # repeat values do not create duplicate shortcut sequences.
-            if button_name is None or value != 1:
+            if value != 1:
                 return None
-            return ActionInvocation(self.config.buttons[button_name])
+            return ActionInvocation(action)
 
         if event_type != EV_REL or value == 0:
             return None
@@ -87,6 +103,13 @@ class EventTranslator:
             return None
         action = dial.clockwise if value > 0 else dial.counterclockwise
         return ActionInvocation(action, repeat=abs(value))
+
+
+def _safe_release_all(emitter: ActionEmitter) -> None:
+    try:
+        emitter.release_all()
+    except OSError:
+        pass
 
 
 async def _forward_device(
@@ -110,6 +133,7 @@ async def _forward_device(
     except OSError as error:
         print(f"GS1333 Keypad/output unavailable: {path} ({error})")
     finally:
+        _safe_release_all(emitter)
         if device is not None:
             device.close()
 
@@ -154,6 +178,7 @@ async def _hotplug_loop(
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks.values(), return_exceptions=True)
+        _safe_release_all(emitter)
 
 
 def _acquire_instance_lock() -> object | None:
@@ -177,7 +202,7 @@ def _acquire_instance_lock() -> object | None:
 def _create_virtual_devices(uinput_class: type) -> tuple[object, object]:
     pointer = uinput_class(
         {
-            EV_KEY: [BTN_LEFT],
+            EV_KEY: [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
             EV_REL: [REL_X, REL_Y, REL_WHEEL, REL_HWHEEL],
         },
         name=VIRTUAL_POINTER_NAME,
@@ -249,6 +274,7 @@ async def _run_hotplug_session(
             return 0
         raise
     finally:
+        _safe_release_all(emitter)
         if signal_registered:
             loop.remove_signal_handler(signal.SIGTERM)
     return 0
@@ -280,7 +306,8 @@ def run_remapper(*, scan_interval: float = 1.0) -> int:
             "cannot create the virtual pointer/keyboard; check /dev/uinput permissions"
         ) from error
 
-    emitter = ActionEmitter(pointer, keyboard)
+    state = RuntimeState()
+    emitter = ActionEmitter(pointer, keyboard, state=state)
     config_source = configuration_path if configuration_path.exists() else "built-in defaults"
     print(f"remapper config: {config_source}")
     print(f"virtual pointer created: {pointer.device}")
@@ -299,6 +326,7 @@ def run_remapper(*, scan_interval: float = 1.0) -> int:
     except KeyboardInterrupt:
         return 130
     finally:
+        _safe_release_all(emitter)
         keyboard.close()
         pointer.close()
         if lock is not None:
