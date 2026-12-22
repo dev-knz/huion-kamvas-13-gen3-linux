@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
+
+from .runtime_state import RuntimeState, TargetName
 
 EV_KEY = 0x01
 EV_REL = 0x02
@@ -385,10 +387,67 @@ class ActionEmitter:
 
     pointer: UInputTarget
     keyboard: UInputTarget
+    state: RuntimeState = field(default_factory=RuntimeState)
 
     def emit(self, invocation: ActionInvocation) -> None:
+        if isinstance(invocation.action, HoldAction):
+            source = invocation.source or format_action(invocation.action)
+            if invocation.phase == "press":
+                self._emit_hold_press(source, invocation.action)
+            elif invocation.phase == "release":
+                self._emit_hold_release(source)
+            return
+
         for _ in range(invocation.repeat):
             self._emit_once(invocation.action)
+
+    def release_all(self) -> None:
+        """Release all currently held virtual keyboard keys and pointer buttons."""
+
+        keyboard_codes, pointer_codes = self.state.drain_all()
+        active_error = sys.exception()
+        release_error: Exception | None = None
+
+        for target, codes in (
+            (self.keyboard, keyboard_codes),
+            (self.pointer, pointer_codes),
+        ):
+            if not codes:
+                continue
+            for code in codes:
+                try:
+                    target.write(EV_KEY, code, 0)
+                except Exception as error:  # pragma: no cover - real device failure
+                    release_error = release_error or error
+            try:
+                target.syn()
+            except Exception as error:  # pragma: no cover - real device failure
+                release_error = release_error or error
+
+        if active_error is None and release_error is not None:
+            raise release_error
+
+    def _target_device(self, target_name: TargetName) -> UInputTarget:
+        return self.keyboard if target_name == "keyboard" else self.pointer
+
+    def _emit_hold_press(self, source: str, action: HoldAction) -> None:
+        if not self.state.begin_button_hold(source, action):
+            return
+        target = self._target_device(action.target)
+        acquired: list[int] = []
+        try:
+            self._press_codes(action.target, target, action.codes, acquired)
+        except BaseException:
+            self.state.rollback_button_hold(source)
+            self._release_codes(action.target, target, acquired)
+            raise
+
+    def _emit_hold_release(self, source: str) -> None:
+        held = self.state.end_button_hold(source)
+        if held is None:
+            return
+        target = self._target_device(held.target)
+        self._release_codes(held.target, target, list(held.codes))
 
     def _emit_once(self, action: Action) -> None:
         if isinstance(action, DisabledAction):
@@ -409,47 +468,66 @@ class ActionEmitter:
             self.pointer.syn()
             return
 
-        pressed: list[int] = []
+        acquired: list[int] = []
         try:
-            for key_code in action.modifiers:
-                pressed.append(key_code)
-                self.keyboard.write(EV_KEY, key_code, 1)
-            self.keyboard.syn()
+            self._press_codes("keyboard", self.keyboard, action.modifiers, acquired)
             self.pointer.write(EV_REL, action.event_code, action.value)
             self.pointer.syn()
         finally:
-            self._release_codes(self.keyboard, pressed)
+            self._release_codes("keyboard", self.keyboard, acquired)
 
     def _emit_mouse_click(self, action: MouseClickAction) -> None:
-        pressed: list[int] = []
+        acquired: list[int] = []
         try:
-            pressed.append(action.button_code)
-            self.pointer.write(EV_KEY, action.button_code, 1)
-            self.pointer.syn()
+            self._press_codes(
+                "pointer", self.pointer, (action.button_code,), acquired
+            )
         finally:
-            self._release_codes(self.pointer, pressed)
+            self._release_codes("pointer", self.pointer, acquired)
 
     def _emit_keyboard(self, action: KeyboardShortcutAction) -> None:
-        pressed: list[int] = []
+        acquired: list[int] = []
         try:
-            for key_code in action.key_codes:
-                # Track before write so an asynchronous shutdown still attempts
-                # a matching release for the key being emitted.
-                pressed.append(key_code)
-                self.keyboard.write(EV_KEY, key_code, 1)
-            self.keyboard.syn()
+            self._press_codes("keyboard", self.keyboard, action.key_codes, acquired)
         finally:
-            self._release_codes(self.keyboard, pressed)
+            self._release_codes("keyboard", self.keyboard, acquired)
 
-    def _release_codes(self, target: UInputTarget, pressed: list[int]) -> None:
+    def _press_codes(
+        self,
+        target_name: TargetName,
+        target: UInputTarget,
+        codes: tuple[int, ...],
+        acquired: list[int],
+    ) -> None:
+        pressed_now = False
+        for key_code in codes:
+            # Track before write so an asynchronous shutdown still attempts
+            # a matching release for the key being emitted.
+            needs_press = self.state.acquire_code(target_name, key_code)
+            acquired.append(key_code)
+            if needs_press:
+                target.write(EV_KEY, key_code, 1)
+                pressed_now = True
+        if pressed_now:
+            target.syn()
+
+    def _release_codes(
+        self,
+        target_name: TargetName,
+        target: UInputTarget,
+        acquired: list[int],
+    ) -> None:
         active_error = sys.exception()
         release_error: Exception | None = None
-        for key_code in reversed(pressed):
-            try:
-                target.write(EV_KEY, key_code, 0)
-            except Exception as error:  # pragma: no cover - real device failure
-                release_error = release_error or error
-        if pressed:
+        released_now = False
+        for key_code in reversed(acquired):
+            if self.state.release_code(target_name, key_code):
+                try:
+                    target.write(EV_KEY, key_code, 0)
+                    released_now = True
+                except Exception as error:  # pragma: no cover - real device failure
+                    release_error = release_error or error
+        if released_now:
             try:
                 target.syn()
             except Exception as error:  # pragma: no cover - real device failure
