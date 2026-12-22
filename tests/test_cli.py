@@ -1,6 +1,8 @@
+import sys
 import unittest
+from unittest.mock import patch
 
-from kamvas_bridge.cli import _parser
+from kamvas_bridge.cli import _parser, main
 
 
 class CliTests(unittest.TestCase):
@@ -39,6 +41,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(args.count, 5)
         self.assertTrue(args.include_hi_res)
         self.assertIsNone(args.device)
+
+    def test_gui_command_and_missing_pyside6_exits_cleanly_without_traceback(self) -> None:
+        args = _parser().parse_args(["gui", "--minimized"])
+        self.assertEqual(args.command, "gui")
+        self.assertTrue(args.minimized)
+
+        with patch("kamvas_bridge.gui.pyside6_available", return_value=False):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["gui"])
+        message = str(ctx.exception)
+        self.assertIn("python-pyside6", message)
+        self.assertIn(".[gui]", message)
+
+    def test_cli_and_remapper_do_not_import_pyside6(self) -> None:
+        import kamvas_bridge.remapper  # noqa: F401
+
+        self.assertNotIn("PySide6", sys.modules)
 
 
 if __name__ == "__main__":

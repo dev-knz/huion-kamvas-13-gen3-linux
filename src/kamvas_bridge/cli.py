@@ -128,6 +128,16 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also display REL_WHEEL_HI_RES and REL_HWHEEL_HI_RES events",
     )
+
+    gui_parser = subparsers.add_parser(
+        "gui",
+        help="open the optional PySide6 configuration panel",
+    )
+    gui_parser.add_argument(
+        "--minimized",
+        action="store_true",
+        help="start hidden in the system tray when a tray is available",
+    )
     return parser
 
 
@@ -152,6 +162,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         except IdentifyError as error:
             raise SystemExit(f"identify failed: {error}") from error
+
+    if args.command == "gui":
+        from .gui import GuiUnavailableError, launch_gui
+
+        try:
+            return launch_gui(start_minimized=args.minimized)
+        except GuiUnavailableError as error:
+            raise SystemExit(str(error)) from None
 
     if args.command == "setup":
         if args.yes and not args.apply:
