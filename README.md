@@ -70,8 +70,8 @@ On an installed, updated CachyOS/Arch system, clone as the regular desktop user:
 
 ```bash
 sudo pacman -S --needed git python
-git clone https://github.com/dev-knz/huion-kamvas-linux.git
-cd huion-kamvas-linux
+git clone https://github.com/dev-knz/huion-kamvas-13-gen3-linux.git
+cd huion-kamvas-13-gen3-linux
 ```
 
 Only on a fresh Live ISO whose package databases do not exist yet, bootstrap
@@ -305,6 +305,10 @@ PYTHONPATH=src python -m kamvas_bridge desktop install
 PYTHONPATH=src python -m kamvas_bridge desktop install --autostart
 ```
 
+On `niri` sessions (which do not always run `~/.config/autostart/*.desktop`
+automatically), add `spawn-at-startup "kamvas-bridge-gui" "--minimized"` to
+`~/.config/niri/config.kdl`.
+
 Remove the desktop launcher, icon, and autostart entry without affecting the
 background daemon:
 
@@ -314,16 +318,21 @@ PYTHONPATH=src python -m kamvas_bridge desktop uninstall
 
 The GUI provides:
 
-- an interactive Kamvas 13 Gen 3 layout to edit `BTN_0`–`BTN_6`, `top_dial`, and
-  `bottom_dial` modes, `step` divisors, and desktop OSD notifications;
+- an interactive Kamvas 13 Gen 3 layout and clickable control overview to edit
+  `BTN_0`–`BTN_6`, `top_dial`, and `bottom_dial` modes, `step` divisors, and
+  desktop notifications;
+- a `Record` button to capture keyboard shortcuts directly alongside curated
+  presets (`hold:*`, mouse clicks, `ctrl+scroll_*`, dial cycling);
+- explicit opaque **Light** (default) and **Dark** themes persisted separately
+  in `$XDG_CONFIG_HOME/kamvas-bridge/gui.json` without touching `config.toml`;
 - atomic `config.toml` saving with live `SIGHUP` reload (note: saving through
   the GUI rewrites `config.toml` cleanly and may remove manual comments);
 - display output discovery for Hyprland (`hyprctl -j monitors`) and niri
   (`niri msg outputs`);
 - live `doctor` diagnostics and a read-only `ABS_PRESSURE` pen meter (strictly
   without `evdev` `grab()`, active only while the Diagnostics tab is open);
-- a system tray icon showing active dial modes from `state.json` where quitting
-  closes only the GUI and keeps `kamvas-bridge.service` running.
+- a system tray icon and live active dial mode indicator reading `state.json`,
+  where quitting closes only the GUI and keeps `kamvas-bridge.service` running.
 
 ## Manual development mode
 
@@ -424,6 +433,35 @@ remapper service: ACTIVE (running)
 remapper: READY
 Hyprland mapping: READY
 ```
+
+### Troubleshooting: tablet disconnected (`[Errno 19] No such device`)
+
+If buttons or dials stop responding while `kamvas-bridge.service` remains
+`active (running)`, `$XDG_RUNTIME_DIR/kamvas-bridge/state.json` reports
+`"connected": false` / `"devices": []`, or the service logs show
+`waiting for HUION Huion Tablet_GS1333 Keypad` right after
+`[Errno 19] No such device`, the system lost the USB/HID device rather than the
+daemon crashing.
+
+Quick checklist:
+
+```bash
+systemctl --user status kamvas-bridge.service
+journalctl --user -u kamvas-bridge.service -n 25 --no-pager
+cat "$XDG_RUNTIME_DIR/kamvas-bridge/state.json"
+PYTHONPATH=src python -m kamvas_bridge doctor
+lsusb | grep -i 256c   # expected VID:PID 256c:2008
+```
+
+- Power-cycle the tablet or unplug and reconnect the USB cable. The daemon
+  monitors hotplug and automatically reattaches as soon as the
+  `/dev/input/event*` node returns.
+- Seeing a single `[Errno 13] Permission denied` line immediately followed by
+  `GS1333 Keypad connected` during hotplug is harmless — it is a brief timing
+  race while udev finishes applying `uaccess` permissions.
+- For intermittent disconnects, connect the tablet directly to a rear
+  motherboard USB port (avoiding USB hubs or front-panel ports) and check
+  whether kernel USB autosuspend is putting the device to sleep.
 
 ## Uninstalling/reverting project changes
 
