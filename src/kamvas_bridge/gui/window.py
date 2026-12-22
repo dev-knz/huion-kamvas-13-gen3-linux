@@ -243,18 +243,25 @@ def _sync_combo_to_action(combo: QComboBox, value: str) -> None:
     combo.blockSignals(False)
 
 
-def _make_card(title: str, *, spacing: int = 8) -> tuple[QFrame, QVBoxLayout]:
-    """Create a clean opaque card container with an internal bold header."""
+def _make_section(title: str, *, spacing: int = 8) -> tuple[QFrame, QVBoxLayout]:
+    """Create a borderless surface-contrasted section container."""
 
-    card = QFrame()
-    card.setObjectName("card")
-    layout = QVBoxLayout(card)
+    section = QFrame()
+    section.setObjectName("section")
+    layout = QVBoxLayout(section)
     layout.setContentsMargins(14, 12, 14, 12)
     layout.setSpacing(spacing)
     heading = QLabel(title)
-    heading.setProperty("role", "cardTitle")
+    heading.setProperty("role", "sectionTitle")
     layout.addWidget(heading)
-    return card, layout
+    return section, layout
+
+
+def _make_divider() -> QFrame:
+    line = QFrame()
+    line.setObjectName("divider")
+    line.setFrameShape(QFrame.Shape.HLine)
+    return line
 
 
 class KamvasMainWindow(QMainWindow):
@@ -379,6 +386,7 @@ class KamvasMainWindow(QMainWindow):
         for btn in (self._light_btn, self._dark_btn):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self._refresh_live_state()
         if self._current_control in ("top_dial", "bottom_dial"):
             self._rebuild_mode_list(select_row=max(0, self._mode_list.currentRow()))
         if persist:
@@ -390,40 +398,56 @@ class KamvasMainWindow(QMainWindow):
         root = QWidget()
         outer = QVBoxLayout(root)
         outer.setContentsMargins(16, 12, 16, 14)
-        outer.setSpacing(10)
+        outer.setSpacing(12)
 
-        # Live status header bar
+        # Quiet live status bar (8px solid dot + normal-case text + spaced metadata)
         banner_row = QHBoxLayout()
-        banner_row.setSpacing(10)
-        self._status_badge = QLabel("Checking...")
-        self._status_badge.setProperty("role", "badgeMuted")
-        banner_row.addWidget(self._status_badge)
+        banner_row.setSpacing(8)
+        self._status_dot = QLabel()
+        self._status_dot.setFixedSize(8, 8)
+        banner_row.addWidget(self._status_dot)
 
-        self._live_banner = QLabel("Daemon status: checking...")
-        self._live_banner.setProperty("role", "muted")
-        banner_row.addWidget(self._live_banner, 1)
+        self._status_label = QLabel("Checking...")
+        self._status_label.setProperty("role", "statusText")
+        banner_row.addWidget(self._status_label)
+
+        banner_row.addSpacing(12)
+        self._meta_pid = QLabel("")
+        self._meta_pid.setProperty("role", "muted")
+        banner_row.addWidget(self._meta_pid)
+
+        banner_row.addSpacing(12)
+        self._meta_top = QLabel("")
+        self._meta_top.setProperty("role", "muted")
+        banner_row.addWidget(self._meta_top)
+
+        banner_row.addSpacing(12)
+        self._meta_bottom = QLabel("")
+        self._meta_bottom.setProperty("role", "muted")
+        banner_row.addWidget(self._meta_bottom)
+        banner_row.addStretch(1)
         outer.addLayout(banner_row)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left column: interactive Kamvas schematic + clickable Overview summary list
+        # Left column: matte-glass Kamvas illustration + clickable Overview list
         left_col = QWidget()
         left_layout = QVBoxLayout(left_col)
         left_layout.setContentsMargins(0, 0, 6, 0)
-        left_layout.setSpacing(10)
+        left_layout.setSpacing(12)
 
         self._tablet = KamvasTabletWidget()
         self._tablet.control_selected.connect(self._select_control)
         left_layout.addWidget(self._tablet, 3)
 
-        overview_card, overview_layout = _make_card("Control Overview", spacing=6)
+        overview_section, overview_layout = _make_section("Control Overview", spacing=6)
         self._overview_list = QListWidget()
         self._overview_list.setObjectName("overviewList")
         self._overview_list.setSpacing(1)
-        self._overview_list.setMinimumHeight(238)
+        self._overview_list.setMinimumHeight(252)
         self._overview_list.currentRowChanged.connect(self._on_overview_selected)
         overview_layout.addWidget(self._overview_list)
-        left_layout.addWidget(overview_card, 2)
+        left_layout.addWidget(overview_section, 2)
         splitter.addWidget(left_col)
 
         # Right column: contextual editor
@@ -438,7 +462,7 @@ class KamvasMainWindow(QMainWindow):
         self._control_title = QLabel()
         self._control_title.setProperty("role", "title")
         self._control_subtitle = QLabel()
-        self._control_subtitle.setProperty("role", "muted")
+        self._control_subtitle.setProperty("role", "caption")
         title_col.addWidget(self._control_title)
         title_col.addWidget(self._control_subtitle)
         header_row.addLayout(title_col, 1)
@@ -460,10 +484,12 @@ class KamvasMainWindow(QMainWindow):
         splitter.setStretchFactor(1, 6)
         outer.addWidget(splitter, 1)
 
+        outer.addWidget(_make_divider())
+
         # Global options + Save bar
         footer = QHBoxLayout()
         self._notifications_check = QCheckBox(
-            "Show desktop OSD notification when cycling dial modes"
+            "Show desktop notification when cycling dial modes"
         )
         self._notifications_check.setChecked(self._editable.notifications_enabled)
         self._notifications_check.toggled.connect(self._on_notifications_toggled)
@@ -482,9 +508,9 @@ class KamvasMainWindow(QMainWindow):
         outer.addLayout(footer)
 
         comment_note = QLabel(
-            "Note: saving through the GUI rewrites config.toml cleanly and may remove manual comments."
+            "Saving through the GUI writes a clean config.toml and may remove manual comments."
         )
-        comment_note.setProperty("role", "muted")
+        comment_note.setProperty("role", "caption")
         outer.addWidget(comment_note)
         return root
 
@@ -493,7 +519,7 @@ class KamvasMainWindow(QMainWindow):
         wrap_layout = QVBoxLayout(wrapper)
         wrap_layout.setContentsMargins(0, 0, 0, 0)
 
-        panel, panel_layout = _make_card("Button Action", spacing=10)
+        panel, panel_layout = _make_section("Button Action", spacing=10)
         form = QFormLayout()
         form.setSpacing(10)
 
@@ -520,7 +546,7 @@ class KamvasMainWindow(QMainWindow):
             "action code directly (e.g. hold:space, middle_click, cycle_top_dial)."
         )
         hint.setWordWrap(True)
-        hint.setProperty("role", "muted")
+        hint.setProperty("role", "caption")
         form.addRow(hint)
         panel_layout.addLayout(form)
 
@@ -533,10 +559,11 @@ class KamvasMainWindow(QMainWindow):
         wrap_layout = QVBoxLayout(wrapper)
         wrap_layout.setContentsMargins(0, 0, 0, 0)
 
-        panel, layout = _make_card("Dial Modes", spacing=10)
+        panel, layout = _make_section("Dial Modes", spacing=10)
 
         list_row = QHBoxLayout()
         self._mode_list = QListWidget()
+        self._mode_list.setObjectName("modeList")
         self._mode_list.setMinimumHeight(88)
         self._mode_list.setMaximumHeight(136)
         self._mode_list.currentRowChanged.connect(self._on_mode_selected)
@@ -617,8 +644,8 @@ class KamvasMainWindow(QMainWindow):
         self._step_spin.setMaximumWidth(90)
         self._step_spin.valueChanged.connect(self._on_mode_fields_changed)
         step_block.addWidget(self._step_spin)
-        step_hint = QLabel("1 = trigger every click · 2 = trigger every 2 clicks")
-        step_hint.setProperty("role", "muted")
+        step_hint = QLabel("1 = trigger every click, 2 = trigger every 2 clicks")
+        step_hint.setProperty("role", "caption")
         step_block.addWidget(step_hint)
         form.addRow("Step divisor:", step_block)
 
@@ -639,10 +666,26 @@ class KamvasMainWindow(QMainWindow):
         self._overview_list.clear()
         selected_row = 0
         for index, (control_id, label, summary) in enumerate(rows):
-            item = QListWidgetItem(f"{label}  —  {summary}")
+            item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, control_id)
+
+            row_widget = QWidget()
+            row_widget.setStyleSheet("background: transparent;")
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(8, 3, 8, 3)
+            row_layout.setSpacing(8)
+            left_lbl = QLabel(label)
+            right_lbl = QLabel(summary)
+            right_lbl.setProperty("role", "codeMuted")
+            right_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            row_layout.addWidget(left_lbl)
+            row_layout.addStretch(1)
+            row_layout.addWidget(right_lbl)
+
+            item.setSizeHint(row_widget.sizeHint())
             self._overview_list.addItem(item)
-            tooltips[control_id] = f"{label}\n{summary}"
+            self._overview_list.setItemWidget(item, row_widget)
+            tooltips[control_id] = f"{label}: {summary}"
             if control_id == self._current_control:
                 selected_row = index
         self._overview_list.setCurrentRow(selected_row)
@@ -699,8 +742,8 @@ class KamvasMainWindow(QMainWindow):
 
     def _mode_item_text(self, index: int, mode: EditableDialMode) -> str:
         live_idx = self._live_dial_indices.get(self._current_control)
-        active_suffix = "   [ACTIVE]" if live_idx == index else ""
-        return f"{index + 1}. {mode.name} (step={mode.step}){active_suffix}"
+        active_suffix = "    ● Active" if live_idx == index else ""
+        return f"{index + 1}. {mode.name} (step {mode.step}){active_suffix}"
 
     def _rebuild_mode_list(self, *, select_row: int) -> None:
         modes = self._active_dial_modes()
@@ -712,7 +755,7 @@ class KamvasMainWindow(QMainWindow):
         for index, mode in enumerate(modes):
             item = QListWidgetItem(self._mode_item_text(index, mode))
             if live_idx == index:
-                item.setForeground(QBrush(QColor(palette.active_fg)))
+                item.setForeground(QBrush(QColor(palette.accent)))
             self._mode_list.addItem(item)
         self._mode_list.blockSignals(False)
         if modes:
@@ -882,7 +925,7 @@ class KamvasMainWindow(QMainWindow):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
-        output_group, output_layout = _make_card("Monitor Output", spacing=8)
+        output_group, output_layout = _make_section("Monitor Output", spacing=8)
 
         self._compositor_label = QLabel("Detecting compositor...")
         self._compositor_label.setProperty("role", "muted")
@@ -904,7 +947,7 @@ class KamvasMainWindow(QMainWindow):
         output_layout.addLayout(row)
         layout.addWidget(output_group)
 
-        niri_group, niri_layout = _make_card(
+        niri_group, niri_layout = _make_section(
             "niri config.kdl snippet (~/.config/niri/config.kdl)", spacing=8
         )
         niri_note = QLabel(
@@ -912,7 +955,7 @@ class KamvasMainWindow(QMainWindow):
             "tablet { ... } section inside it instead of adding a second input block."
         )
         niri_note.setWordWrap(True)
-        niri_note.setProperty("role", "muted")
+        niri_note.setProperty("role", "caption")
         niri_layout.addWidget(niri_note)
 
         self._niri_snippet = QPlainTextEdit()
@@ -969,11 +1012,12 @@ class KamvasMainWindow(QMainWindow):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
-        diag_group, diag_layout = _make_card("System Diagnostics (doctor)", spacing=8)
+        diag_group, diag_layout = _make_section("System Diagnostics (doctor)", spacing=8)
 
         top_row = QHBoxLayout()
         self._diag_summary = QLabel("Running diagnostics...")
         self._diag_summary.setWordWrap(True)
+        self._diag_summary.setProperty("role", "muted")
         top_row.addWidget(self._diag_summary, 1)
 
         refresh_btn = QPushButton("Refresh doctor")
@@ -987,11 +1031,11 @@ class KamvasMainWindow(QMainWindow):
         diag_layout.addWidget(self._doctor_output, 1)
         layout.addWidget(diag_group, 1)
 
-        pressure_group, p_layout = _make_card(
-            "Live Pen Pressure (Read-only, no evdev grab)", spacing=6
+        pressure_group, p_layout = _make_section(
+            "Live Pen Pressure (read-only, no evdev grab)", spacing=6
         )
         self._pressure_status = QLabel("Open this tab to monitor stylus pressure.")
-        self._pressure_status.setProperty("role", "muted")
+        self._pressure_status.setProperty("role", "caption")
         self._pressure_bar = QProgressBar()
         self._pressure_bar.setRange(0, 8191)
         self._pressure_bar.setValue(0)
@@ -1003,49 +1047,53 @@ class KamvasMainWindow(QMainWindow):
 
     def _refresh_diagnostics(self) -> None:
         snap = collect_diagnostics_snapshot()
-        bpf_label = "LOADED" if snap.hid_bpf_loaded else "NOT LOADED"
+        bpf_label = "Loaded" if snap.hid_bpf_loaded else "Not loaded"
         keypad_label = (
             ", ".join(str(p) for p in snap.keypad_paths)
             if snap.keypad_paths
-            else "NOT FOUND"
+            else "Not found"
         )
         svc_label = (
-            f"ACTIVE ({snap.service_state})" if snap.service_active else snap.service_state
+            f"Active ({snap.service_state})" if snap.service_active else snap.service_state
         )
         self._diag_summary.setText(
-            f"HID-BPF: {bpf_label}  ·  Keypad: {keypad_label}  ·  Service: {svc_label}"
+            f"HID-BPF: {bpf_label}    Keypad: {keypad_label}    Service: {svc_label}"
         )
         self._doctor_output.setPlainText(snap.raw_output)
 
-    def _set_badge_role(self, label: QLabel, role: str, text: str) -> None:
-        label.setText(text)
-        if label.property("role") != role:
-            label.setProperty("role", role)
-            label.style().unpolish(label)
-            label.style().polish(label)
+    def _set_status_dot(self, color_hex: str) -> None:
+        self._status_dot.setStyleSheet(
+            f"background-color: {color_hex}; border-radius: 4px;"
+        )
 
     def _refresh_live_state(self) -> None:
         live = read_live_state_summary()
         prev_indices = dict(self._live_dial_indices)
+        palette = get_palette(self._theme)
 
         if not live.running:
             self._live_dial_indices = {"top_dial": None, "bottom_dial": None}
-            self._set_badge_role(self._status_badge, "badgeMuted", "DAEMON STOPPED")
-            self._live_banner.setText("Edit and save config anytime.")
+            self._set_status_dot(palette.muted)
+            self._status_label.setText("Daemon stopped")
+            self._meta_pid.setText("Edit and save config anytime")
+            self._meta_top.setText("")
+            self._meta_bottom.setText("")
         else:
             self._live_dial_indices = {
                 "top_dial": live.top_dial.mode_index if live.top_dial else None,
                 "bottom_dial": live.bottom_dial.mode_index if live.bottom_dial else None,
             }
             if live.connected:
-                self._set_badge_role(self._status_badge, "badgeActive", "RUNNING · CONNECTED")
+                self._set_status_dot(palette.status_ok)
+                self._status_label.setText("Connected")
             else:
-                self._set_badge_role(self._status_badge, "badgeMuted", "RUNNING · WAITING")
+                self._set_status_dot(palette.muted)
+                self._status_label.setText("Waiting for tablet")
             top = live.top_dial.format_label() if live.top_dial else "—"
             bottom = live.bottom_dial.format_label() if live.bottom_dial else "—"
-            self._live_banner.setText(
-                f"PID {live.pid}  ·  Top Dial: {top}  ·  Bottom Dial: {bottom}"
-            )
+            self._meta_pid.setText(f"PID {live.pid}")
+            self._meta_top.setText(f"Top: {top}")
+            self._meta_bottom.setText(f"Bottom: {bottom}")
 
         if (
             self._live_dial_indices != prev_indices

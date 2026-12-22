@@ -346,15 +346,15 @@ def summarize_controls(editable: EditableConfig) -> list[tuple[str, str, str]]:
         return f"{len(modes)} modes: {names}"
 
     return [
-        ("BTN_0", "B0 · Side 1", editable.buttons.get("BTN_0", "disabled")),
-        ("BTN_1", "B1 · Side 2", editable.buttons.get("BTN_1", "disabled")),
-        ("BTN_2", "B2 · Side 3", editable.buttons.get("BTN_2", "disabled")),
-        ("BTN_3", "B3 · Side 4", editable.buttons.get("BTN_3", "disabled")),
-        ("BTN_4", "B4 · Side 5", editable.buttons.get("BTN_4", "disabled")),
+        ("BTN_0", "Side 1 (B0)", editable.buttons.get("BTN_0", "disabled")),
+        ("BTN_1", "Side 2 (B1)", editable.buttons.get("BTN_1", "disabled")),
+        ("BTN_2", "Side 3 (B2)", editable.buttons.get("BTN_2", "disabled")),
+        ("BTN_3", "Side 4 (B3)", editable.buttons.get("BTN_3", "disabled")),
+        ("BTN_4", "Side 5 (B4)", editable.buttons.get("BTN_4", "disabled")),
         ("top_dial", "Top Dial (turn)", _dial_summary(editable.top_dial_modes)),
-        ("BTN_5", "Top Dial (press / B5)", editable.buttons.get("BTN_5", "disabled")),
+        ("BTN_5", "Top Dial (B5)", editable.buttons.get("BTN_5", "disabled")),
         ("bottom_dial", "Bottom Dial (turn)", _dial_summary(editable.bottom_dial_modes)),
-        ("BTN_6", "Bottom Dial (press / B6)", editable.buttons.get("BTN_6", "disabled")),
+        ("BTN_6", "Bottom Dial (B6)", editable.buttons.get("BTN_6", "disabled")),
     ]
 
 
