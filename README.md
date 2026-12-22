@@ -288,11 +288,28 @@ Qt), install the optional `gui` extra from `pyproject.toml`:
 pip install '.[gui]'
 ```
 
-Launch the panel (or start minimized to the system tray):
+Launch the panel directly from a checkout (or start minimized to the system tray):
 
 ```bash
 PYTHONPATH=src python -m kamvas_bridge gui
 PYTHONPATH=src python -m kamvas_bridge gui --minimized
+```
+
+Or install it as a regular desktop application in one command (creates
+`~/.local/bin/kamvas-bridge-gui`, installs the SVG icon, and adds **Kamvas
+Bridge** to your application launcher):
+
+```bash
+PYTHONPATH=src python -m kamvas_bridge desktop install
+# Optional: also start minimized in the tray at login
+PYTHONPATH=src python -m kamvas_bridge desktop install --autostart
+```
+
+Remove the desktop launcher, icon, and autostart entry without affecting the
+background daemon:
+
+```bash
+PYTHONPATH=src python -m kamvas_bridge desktop uninstall
 ```
 
 The GUI provides:
