@@ -30,6 +30,16 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(args.config_action, "validate")
 
+    def test_identify_command_options(self) -> None:
+        args = _parser().parse_args(
+            ["identify", "--count", "5", "--include-hi-res"]
+        )
+
+        self.assertEqual(args.command, "identify")
+        self.assertEqual(args.count, 5)
+        self.assertTrue(args.include_hi_res)
+        self.assertIsNone(args.device)
+
 
 if __name__ == "__main__":
     unittest.main()

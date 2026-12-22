@@ -15,6 +15,7 @@ from .hyprland import (
     print_hyprland_status,
     remove_hyprland_config,
 )
+from .identify import IdentifyError, run_identify
 from .remapper import RemapperError, run_remapper
 from .service import (
     ServiceError,
@@ -111,6 +112,22 @@ def _parser() -> argparse.ArgumentParser:
     capture_parser.add_argument(
         "--include-unknown", action="store_true", help="also print other 14-byte reports"
     )
+
+    identify_parser = subparsers.add_parser(
+        "identify",
+        help="monitor live GS1333 evdev events and their configured actions",
+    )
+    identify_parser.add_argument(
+        "--device", type=Path, help="explicit /dev/input/event* path; otherwise auto-detect"
+    )
+    identify_parser.add_argument(
+        "--count", type=int, help="stop after printing this many events"
+    )
+    identify_parser.add_argument(
+        "--include-hi-res",
+        action="store_true",
+        help="also display REL_WHEEL_HI_RES and REL_HWHEEL_HI_RES events",
+    )
     return parser
 
 
@@ -125,6 +142,16 @@ def main(argv: list[str] | None = None) -> int:
             return run_remapper()
         except RemapperError as error:
             raise SystemExit(f"remapper failed: {error}") from error
+
+    if args.command == "identify":
+        try:
+            return run_identify(
+                device=args.device,
+                count=args.count,
+                include_hi_res=args.include_hi_res,
+            )
+        except IdentifyError as error:
+            raise SystemExit(f"identify failed: {error}") from error
 
     if args.command == "setup":
         if args.yes and not args.apply:
