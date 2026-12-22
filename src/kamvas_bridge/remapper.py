@@ -18,6 +18,8 @@ from .actions import (
     REL_WHEEL,
     ActionEmitter,
     ActionInvocation,
+    CycleDialModeAction,
+    DialName,
     HoldAction,
     SUPPORTED_KEY_CODES,
     format_action,
@@ -31,7 +33,13 @@ from .diagnostics import (
     VIRTUAL_VENDOR_ID,
     _keypad_devices,
 )
-from .runtime_state import RuntimeState
+from .notifications import DesktopNotifier
+from .runtime_state import (
+    RuntimeState,
+    remove_runtime_state_file,
+    runtime_state_path,
+    write_runtime_state_file,
+)
 
 BTN_0 = 0x100
 BTN_1 = 0x101
@@ -69,7 +77,12 @@ class EventTranslator:
     config: RemapperConfig = field(default_factory=default_config)
 
     def translate(
-        self, event_type: int, code: int, value: int
+        self,
+        event_type: int,
+        code: int,
+        value: int,
+        *,
+        state: RuntimeState | None = None,
     ) -> ActionInvocation | None:
         if event_type == EV_KEY:
             button_name = BUTTON_NAMES_BY_CODE.get(code)
@@ -85,22 +98,32 @@ class EventTranslator:
                     )
                 # Kernel autorepeat (value == 2) must not duplicate presses.
                 return None
-            # Shortcuts fire once on the physical press. Releases and kernel
-            # repeat values do not create duplicate shortcut sequences.
+            # Shortcuts and mode switches fire once on the physical press.
+            # Releases and kernel repeat values do not create duplicate events.
             if value != 1:
                 return None
             return ActionInvocation(action)
 
         if event_type != EV_REL or value == 0:
             return None
+        dial_name: DialName
         if code == REL_WHEEL:
-            dial = self.config.top_dial
+            dial_name = "top_dial"
         elif code == REL_HWHEEL:
-            dial = self.config.bottom_dial
+            dial_name = "bottom_dial"
         else:
             # In particular, ignore the HI_RES companions to avoid two actions
             # for a single physical detent.
             return None
+
+        if state is not None:
+            mode, triggers = state.consume_dial_delta(self.config, dial_name, value)
+            if triggers == 0:
+                return None
+            action = mode.clockwise if triggers > 0 else mode.counterclockwise
+            return ActionInvocation(action, repeat=abs(triggers))
+
+        dial = self.config.top_dial if dial_name == "top_dial" else self.config.bottom_dial
         action = dial.clockwise if value > 0 else dial.counterclockwise
         return ActionInvocation(action, repeat=abs(value))
 
@@ -112,20 +135,103 @@ def _safe_release_all(emitter: ActionEmitter) -> None:
         pass
 
 
+@dataclass(slots=True)
+class RemapperSession:
+    """Coordinate immutable translation with mutable runtime state, OSD, and reload."""
+
+    emitter: ActionEmitter
+    translator: EventTranslator
+    state: RuntimeState = field(init=False)
+    notifier: DesktopNotifier = field(default_factory=DesktopNotifier)
+    config_path: Path | None = None
+    state_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        self.state = self.emitter.state
+
+    @property
+    def config(self) -> RemapperConfig:
+        return self.translator.config
+
+    def handle_event(self, event_type: int, code: int, value: int) -> None:
+        invocation = self.translator.translate(
+            event_type, code, value, state=self.state
+        )
+        if invocation is None:
+            return
+        if isinstance(invocation.action, CycleDialModeAction):
+            self._handle_cycle_dial(invocation.action.dial)
+            return
+        self.emitter.emit(invocation)
+
+    def _handle_cycle_dial(self, dial: DialName) -> None:
+        switched = self.state.cycle_dial_mode(self.config, dial)
+        if switched is None:
+            return
+        mode_index, mode = switched
+        mapping = self.config.top_dial if dial == "top_dial" else self.config.bottom_dial
+        mode_count = len(mapping.modes)
+        print(f"{dial} mode -> {mode.name} ({mode_index + 1}/{mode_count})")
+        self.publish_state()
+        if self.config.notifications.enabled:
+            self.notifier.notify_dial_mode(
+                dial,
+                mode.name,
+                mode_index=mode_index,
+                mode_count=mode_count,
+            )
+
+    def reload_config(self) -> bool:
+        """Reload configuration from disk; keep current config active on error."""
+
+        path = user_config_path() if self.config_path is None else self.config_path
+        try:
+            new_config = load_config(path)
+        except ConfigError as error:
+            print(f"config reload ignored (invalid config): {error}")
+            return False
+
+        _safe_release_all(self.emitter)
+        self.state.apply_config_reload(new_config)
+        self.translator = EventTranslator(new_config)
+        print(f"remapper config reloaded: {path if path.exists() else 'built-in defaults'}")
+        print(_format_dial_summary(new_config))
+        self.publish_state()
+        return True
+
+    def set_connected_devices(self, devices: set[Path]) -> None:
+        self.state.set_connected_devices(devices)
+        self.publish_state()
+
+    def publish_state(self) -> None:
+        target = self.state_path
+        if target is None:
+            return
+        write_runtime_state_file(self.state.snapshot(self.config), path=target)
+
+    def clear_state(self) -> None:
+        if self.state_path is None:
+            return
+        remove_runtime_state_file(path=self.state_path)
+
+
 async def _forward_device(
     path: Path,
     emitter: ActionEmitter,
     translator: EventTranslator,
     input_device_class: type,
+    *,
+    session: RemapperSession | None = None,
 ) -> None:
+    active_session = (
+        session if session is not None else RemapperSession(emitter, translator)
+    )
     device = None
     try:
         device = input_device_class(str(path))
         print(f"GS1333 Keypad connected: {path}")
         async for event in device.async_read_loop():
-            invocation = translator.translate(event.type, event.code, event.value)
-            if invocation is not None:
-                emitter.emit(invocation)
+            active_session.handle_event(event.type, event.code, event.value)
     except asyncio.CancelledError:
         raise
     except PermissionError as error:
@@ -133,7 +239,7 @@ async def _forward_device(
     except OSError as error:
         print(f"GS1333 Keypad/output unavailable: {path} ({error})")
     finally:
-        _safe_release_all(emitter)
+        _safe_release_all(active_session.emitter)
         if device is not None:
             device.close()
 
@@ -144,9 +250,14 @@ async def _hotplug_loop(
     input_device_class: type,
     *,
     scan_interval: float,
+    session: RemapperSession | None = None,
 ) -> None:
+    active_session = (
+        session if session is not None else RemapperSession(emitter, translator)
+    )
     tasks: dict[Path, asyncio.Task[None]] = {}
     waiting_printed = False
+    last_sources: set[Path] | None = None
 
     try:
         while True:
@@ -163,8 +274,18 @@ async def _hotplug_loop(
                 tasks[path].cancel()
             for path in sources - set(tasks):
                 tasks[path] = asyncio.create_task(
-                    _forward_device(path, emitter, translator, input_device_class)
+                    _forward_device(
+                        path,
+                        active_session.emitter,
+                        active_session.translator,
+                        input_device_class,
+                        session=active_session,
+                    )
                 )
+
+            if sources != last_sources:
+                active_session.set_connected_devices(sources)
+                last_sources = set(sources)
 
             if sources:
                 waiting_printed = False
@@ -178,7 +299,7 @@ async def _hotplug_loop(
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks.values(), return_exceptions=True)
-        _safe_release_all(emitter)
+        _safe_release_all(active_session.emitter)
 
 
 def _acquire_instance_lock() -> object | None:
@@ -243,15 +364,20 @@ async def _run_hotplug_session(
     input_device_class: type,
     *,
     scan_interval: float,
+    session: RemapperSession | None = None,
 ) -> int:
+    active_session = (
+        session if session is not None else RemapperSession(emitter, translator)
+    )
     loop = asyncio.get_running_loop()
     terminated = False
     task = asyncio.create_task(
         _hotplug_loop(
-            emitter,
-            translator,
+            active_session.emitter,
+            active_session.translator,
             input_device_class,
             scan_interval=scan_interval,
+            session=active_session,
         )
     )
 
@@ -260,12 +386,19 @@ async def _run_hotplug_session(
         terminated = True
         task.cancel()
 
-    signal_registered = False
-    try:
-        loop.add_signal_handler(signal.SIGTERM, _handle_sigterm)
-        signal_registered = True
-    except (NotImplementedError, RuntimeError, ValueError):
-        signal_registered = False
+    def _handle_sighup() -> None:
+        active_session.reload_config()
+
+    registered_signals: list[signal.Signals] = []
+    for sig, handler in (
+        (signal.SIGTERM, _handle_sigterm),
+        (signal.SIGHUP, _handle_sighup),
+    ):
+        try:
+            loop.add_signal_handler(sig, handler)
+            registered_signals.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
 
     try:
         await task
@@ -274,9 +407,9 @@ async def _run_hotplug_session(
             return 0
         raise
     finally:
-        _safe_release_all(emitter)
-        if signal_registered:
-            loop.remove_signal_handler(signal.SIGTERM)
+        _safe_release_all(active_session.emitter)
+        for sig in registered_signals:
+            loop.remove_signal_handler(sig)
     return 0
 
 
@@ -308,25 +441,34 @@ def run_remapper(*, scan_interval: float = 1.0) -> int:
 
     state = RuntimeState()
     emitter = ActionEmitter(pointer, keyboard, state=state)
+    session = RemapperSession(
+        emitter=emitter,
+        translator=EventTranslator(configuration),
+        config_path=configuration_path,
+        state_path=runtime_state_path(),
+    )
     config_source = configuration_path if configuration_path.exists() else "built-in defaults"
     print(f"remapper config: {config_source}")
     print(f"virtual pointer created: {pointer.device}")
     print(f"virtual keyboard created: {keyboard.device}")
     print(_format_dial_summary(configuration))
+    session.publish_state()
 
     try:
         return asyncio.run(
             _run_hotplug_session(
                 emitter,
-                EventTranslator(configuration),
+                session.translator,
                 InputDevice,
                 scan_interval=scan_interval,
+                session=session,
             )
         )
     except KeyboardInterrupt:
         return 130
     finally:
         _safe_release_all(emitter)
+        session.clear_state()
         keyboard.close()
         pointer.close()
         if lock is not None:

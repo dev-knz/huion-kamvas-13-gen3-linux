@@ -11,6 +11,8 @@ from kamvas_bridge.actions import (
     BTN_LEFT,
     BTN_MIDDLE,
     BTN_RIGHT,
+    KEY_LEFTCTRL,
+    KEY_RIGHTBRACE,
     KEY_SPACE,
     ActionEmitter,
     ActionInvocation,
@@ -30,6 +32,7 @@ from kamvas_bridge.diagnostics import (
 from kamvas_bridge.remapper import (
     BTN_0,
     BTN_1,
+    BTN_5,
     BTN_6,
     EV_KEY,
     EV_REL,
@@ -39,13 +42,14 @@ from kamvas_bridge.remapper import (
     REL_WHEEL_HI_RES,
     EventTranslator,
     RemapperError,
+    RemapperSession,
     _acquire_instance_lock,
     _create_virtual_devices,
     _format_dial_summary,
     _forward_device,
     _run_hotplug_session,
 )
-from kamvas_bridge.runtime_state import RuntimeState
+from kamvas_bridge.runtime_state import RuntimeState, read_runtime_state_file
 
 
 class FakeUInput:
@@ -298,6 +302,200 @@ class RemapperTests(unittest.TestCase):
                 ("syn",),
             ],
         )
+
+    def test_btn5_and_btn6_cycle_dial_modes_with_notifications_and_state_file(self) -> None:
+        pointer_events: list[tuple[int, int, int] | tuple[str]] = []
+        keyboard_events: list[tuple[int, int, int] | tuple[str]] = []
+        notices: list[tuple[str, str, int, int]] = []
+
+        class RecordingOutput:
+            def __init__(self, target: list[tuple[int, int, int] | tuple[str]]) -> None:
+                self.target = target
+
+            def write(self, event_type: int, code: int, value: int) -> None:
+                self.target.append((event_type, code, value))
+
+            def syn(self) -> None:
+                self.target.append(("syn",))
+
+        class FakeNotifier:
+            def notify_dial_mode(
+                self,
+                dial: str,
+                mode_name: str,
+                *,
+                mode_index: int,
+                mode_count: int,
+            ) -> bool:
+                notices.append((dial, mode_name, mode_index, mode_count))
+                return True
+
+        config = parse_config(
+            """
+[notifications]
+enabled = true
+
+[buttons]
+BTN_5 = "cycle_top_dial"
+BTN_6 = "cycle_bottom_dial"
+
+[[top_dial.modes]]
+name = "Scroll"
+clockwise = "scroll_up"
+counterclockwise = "scroll_down"
+
+[[top_dial.modes]]
+name = "Zoom"
+clockwise = "ctrl+scroll_up"
+counterclockwise = "ctrl+scroll_down"
+
+[[bottom_dial.modes]]
+name = "Zoom"
+clockwise = "zoom_in"
+counterclockwise = "zoom_out"
+
+[[bottom_dial.modes]]
+name = "Brush Size"
+clockwise = "]"
+counterclockwise = "["
+"""
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "state.json"
+            emitter = ActionEmitter(
+                RecordingOutput(pointer_events),
+                RecordingOutput(keyboard_events),
+            )
+            session = RemapperSession(
+                emitter=emitter,
+                translator=EventTranslator(config),
+                notifier=FakeNotifier(),  # type: ignore[arg-type]
+                state_path=state_path,
+            )
+
+            # Cycle top dial -> Zoom (ctrl+scroll_up)
+            session.handle_event(EV_KEY, BTN_5, 1)
+            session.handle_event(EV_REL, REL_WHEEL, 1)
+            self.assertEqual(notices[-1], ("top_dial", "Zoom", 1, 2))
+            self.assertIn((EV_KEY, KEY_LEFTCTRL, 1), keyboard_events)
+            self.assertIn((EV_REL, REL_WHEEL, 1), pointer_events)
+
+            # Cycle bottom dial -> Brush Size (])
+            keyboard_events.clear()
+            session.handle_event(EV_KEY, BTN_6, 1)
+            session.handle_event(EV_REL, REL_HWHEEL, 1)
+            self.assertEqual(notices[-1], ("bottom_dial", "Brush Size", 1, 2))
+            self.assertIn((EV_KEY, KEY_RIGHTBRACE, 1), keyboard_events)
+
+            persisted = read_runtime_state_file(path=state_path)
+            self.assertIsNotNone(persisted)
+            assert persisted is not None
+            self.assertEqual(persisted["dials"]["top_dial"]["mode_name"], "Zoom")
+            self.assertEqual(
+                persisted["dials"]["bottom_dial"]["mode_name"], "Brush Size"
+            )
+
+    def test_cycle_single_mode_dial_is_silent_noop(self) -> None:
+        notices: list[object] = []
+
+        class FakeNotifier:
+            def notify_dial_mode(self, *args: object, **kwargs: object) -> bool:
+                notices.append((args, kwargs))
+                return True
+
+        class DummyOutput:
+            def write(self, event_type: int, code: int, value: int) -> None:
+                pass
+
+            def syn(self) -> None:
+                pass
+
+        config = parse_config(
+            '[buttons]\nBTN_5 = "cycle_top_dial"\n'
+            '[top_dial]\nclockwise = "scroll_up"\ncounterclockwise = "scroll_down"\n'
+        )
+        session = RemapperSession(
+            emitter=ActionEmitter(DummyOutput(), DummyOutput()),
+            translator=EventTranslator(config),
+            notifier=FakeNotifier(),  # type: ignore[arg-type]
+        )
+
+        session.handle_event(EV_KEY, BTN_5, 1)
+        self.assertEqual(notices, [])
+
+    def test_sighup_reloads_valid_config_releases_holds_and_ignores_invalid(self) -> None:
+        keyboard_events: list[tuple[int, int, int] | tuple[str]] = []
+
+        class RecordingOutput:
+            def write(self, event_type: int, code: int, value: int) -> None:
+                keyboard_events.append((event_type, code, value))
+
+            def syn(self) -> None:
+                keyboard_events.append(("syn",))
+
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.toml"
+            state_path = Path(directory) / "state.json"
+            config_path.write_text(
+                '[buttons]\nBTN_1 = "hold:space"\nBTN_5 = "cycle_top_dial"\n'
+                '[[top_dial.modes]]\nname = "A"\nclockwise = "scroll_up"\ncounterclockwise = "scroll_down"\n'
+                '[[top_dial.modes]]\nname = "B"\nclockwise = "zoom_in"\ncounterclockwise = "zoom_out"\n',
+                encoding="utf-8",
+            )
+            initial = parse_config(config_path.read_text(encoding="utf-8"))
+            state = RuntimeState()
+            emitter = ActionEmitter(RecordingOutput(), RecordingOutput(), state=state)
+            session = RemapperSession(
+                emitter=emitter,
+                translator=EventTranslator(initial),
+                config_path=config_path,
+                state_path=state_path,
+            )
+
+            # Put BTN_1 in held state and top_dial on mode index 1 ("B").
+            session.handle_event(EV_KEY, BTN_1, 1)
+            session.handle_event(EV_KEY, BTN_5, 1)
+            self.assertTrue(state.has_active_holds())
+            self.assertEqual(state.active_dial_mode(session.config, "top_dial")[0], 1)
+
+            # Write invalid config and reload: must keep active config & holds untouched.
+            config_path.write_text('[buttons]\nBTN_99 = "ctrl+z"\n', encoding="utf-8")
+            self.assertFalse(session.reload_config())
+            self.assertEqual(session.config, initial)
+            self.assertTrue(state.has_active_holds())
+
+            # Write valid single-mode config and trigger real SIGHUP in hotplug session.
+            config_path.write_text(
+                '[buttons]\nBTN_0 = "ctrl+s"\n'
+                '[top_dial]\nclockwise = "scroll_down"\ncounterclockwise = "scroll_up"\n',
+                encoding="utf-8",
+            )
+
+            async def run_sighup_then_sigterm() -> int:
+                loop = asyncio.get_running_loop()
+                loop.call_later(0.02, os.kill, os.getpid(), signal.SIGHUP)
+                loop.call_later(0.05, os.kill, os.getpid(), signal.SIGTERM)
+                return await _run_hotplug_session(
+                    emitter,
+                    session.translator,
+                    object,
+                    scan_interval=1.0,
+                    session=session,
+                )
+
+            with patch("kamvas_bridge.remapper._keypad_devices", return_value=[]):
+                status = asyncio.run(run_sighup_then_sigterm())
+
+            self.assertEqual(status, 0)
+            self.assertFalse(state.has_active_holds())
+            self.assertIn((EV_KEY, KEY_SPACE, 0), keyboard_events)
+            self.assertEqual(session.config.buttons["BTN_0"], parse_action("ctrl+s"))
+            self.assertEqual(state.active_dial_mode(session.config, "top_dial")[0], 0)
+            persisted = read_runtime_state_file(path=state_path)
+            self.assertIsNotNone(persisted)
+            assert persisted is not None
+            self.assertEqual(persisted["dials"]["top_dial"]["mode_count"], 1)
 
 
 if __name__ == "__main__":
