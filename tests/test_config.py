@@ -103,6 +103,14 @@ clockwise = "scroll_right"
         self.assertFalse(second_created)
         self.assertEqual(preserved, custom)
 
+    def test_allows_hold_on_buttons_and_rejects_hold_on_dials(self) -> None:
+        config = parse_config('[buttons]\nBTN_1 = "hold:space"\nBTN_2 = "hold:alt"\n')
+        self.assertEqual(config.buttons["BTN_1"], parse_action("hold:space"))
+        self.assertEqual(config.buttons["BTN_2"], parse_action("hold:alt"))
+
+        with self.assertRaisesRegex(ConfigError, "only supported on buttons"):
+            parse_config('[top_dial]\nclockwise = "hold:space"\n')
+
 
 if __name__ == "__main__":
     unittest.main()

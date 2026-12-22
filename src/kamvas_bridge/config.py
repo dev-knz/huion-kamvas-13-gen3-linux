@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from .actions import Action, ActionError, parse_action
+from .actions import Action, ActionError, HoldAction, parse_action
 
 BUTTON_NAMES = tuple(f"BTN_{number}" for number in range(7))
 DIRECTION_NAMES = ("clockwise", "counterclockwise")
@@ -87,13 +87,16 @@ def user_config_path(
     return config_home / "kamvas-bridge" / "config.toml"
 
 
-def _action(value: object, location: str) -> Action:
+def _action(value: object, location: str, *, allow_hold: bool = True) -> Action:
     if not isinstance(value, str):
         raise ConfigError(f"{location} must be a string action")
     try:
-        return parse_action(value)
+        action = parse_action(value)
     except ActionError as error:
         raise ConfigError(f"{location}: {error}") from error
+    if not allow_hold and isinstance(action, HoldAction):
+        raise ConfigError(f"{location}: hold actions are only supported on buttons")
+    return action
 
 
 def _merged_table(
@@ -135,20 +138,26 @@ def parse_config(text: str, *, source: str = "config.toml") -> RemapperConfig:
         buttons=buttons,
         top_dial=DialMapping(
             clockwise=_action(
-                top_raw["clockwise"], f"{source} [top_dial].clockwise"
+                top_raw["clockwise"],
+                f"{source} [top_dial].clockwise",
+                allow_hold=False,
             ),
             counterclockwise=_action(
                 top_raw["counterclockwise"],
                 f"{source} [top_dial].counterclockwise",
+                allow_hold=False,
             ),
         ),
         bottom_dial=DialMapping(
             clockwise=_action(
-                bottom_raw["clockwise"], f"{source} [bottom_dial].clockwise"
+                bottom_raw["clockwise"],
+                f"{source} [bottom_dial].clockwise",
+                allow_hold=False,
             ),
             counterclockwise=_action(
                 bottom_raw["counterclockwise"],
                 f"{source} [bottom_dial].counterclockwise",
+                allow_hold=False,
             ),
         ),
     )
