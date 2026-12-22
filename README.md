@@ -174,77 +174,100 @@ PYTHONPATH=src python -m kamvas_bridge config path
 PYTHONPATH=src python -m kamvas_bridge config validate
 ```
 
-The physical button names observed on the GS1333 are:
+The physical controls confirmed on the GS1333 (all on the same
+`HUION Huion Tablet_GS1333 Keypad` evdev node) are:
 
-| Physical control | evdev event | Code | `MSC_SCAN` |
+| Physical control | evdev event | Code | `MSC_SCAN` / direction |
 | --- | --- | ---: | --- |
 | Top side button | `BTN_0` | 256 | `90001` |
 | Second side button | `BTN_1` | 257 | `90002` |
 | Third side button | `BTN_2` | 258 | `90003` |
 | Fourth side button | `BTN_3` | 259 | `90004` |
 | Bottom side button | `BTN_4` | 260 | `90005` |
-| One dial-center button | `BTN_5` | 261 | `90006` |
-| Other dial-center button | `BTN_6` | 262 | `90007` |
+| Top dial center button | `BTN_5` | 261 | `90006` |
+| Bottom dial center button | `BTN_6` | 262 | `90007` |
+| Top dial rotation | `REL_WHEEL` | 8 | `+1` clockwise / `-1` counterclockwise |
+| Bottom dial rotation | `REL_HWHEEL` | 6 | `+1` clockwise / `-1` counterclockwise |
 
 `BTN_STYLUS` is intentionally not remapped. The generated defaults are:
 
 ```toml
+[notifications]
+enabled = true
+
 [buttons]
 BTN_0 = "ctrl+z"
 BTN_1 = "disabled"
 BTN_2 = "disabled"
 BTN_3 = "disabled"
 BTN_4 = "disabled"
-BTN_5 = "disabled"
-BTN_6 = "disabled"
+BTN_5 = "cycle_top_dial"
+BTN_6 = "cycle_bottom_dial"
 
-[top_dial]
+[[top_dial.modes]]
+name = "Scroll"
 clockwise = "scroll_up"
 counterclockwise = "scroll_down"
+step = 1
 
-[bottom_dial]
+[[top_dial.modes]]
+name = "Zoom"
+clockwise = "ctrl+scroll_up"
+counterclockwise = "ctrl+scroll_down"
+step = 1
+
+[[bottom_dial.modes]]
+name = "Zoom"
 clockwise = "zoom_in"
 counterclockwise = "zoom_out"
+step = 1
+
+[[bottom_dial.modes]]
+name = "Brush Size"
+clockwise = "]"
+counterclockwise = "["
+step = 1
 ```
 
-The top-dial names deliberately preserve the original pass-through sign:
-clockwise is the existing positive `REL_WHEEL` direction. Swap the two action
-values if the opposite physical scrolling direction is preferred.
+Simple single-mode `[top_dial]` / `[bottom_dial]` tables remain supported for
+backward compatibility. Pressing `BTN_5` or `BTN_6` cycles through the
+configured modes of the top or bottom dial (a silent no-op when a dial has only
+one mode) and shows a lightweight desktop notification via `notify-send` when
+`[notifications] enabled = true`.
 
-Edit the file directly, for example:
+To inspect live evdev events and see what each button or dial triggers:
 
 ```bash
-code ~/.config/kamvas-bridge/config.toml
+PYTHONPATH=src python -m kamvas_bridge identify
 ```
 
-```toml
-[buttons]
-BTN_0 = "ctrl+z"
-BTN_1 = "ctrl+shift+z"
-BTN_2 = "ctrl+s"
-BTN_3 = "space"
-BTN_4 = "disabled"
-BTN_5 = "disabled"
-BTN_6 = "disabled"
-```
-
-Then validate and restart the existing service; reinstalling is unnecessary:
+Edit the config file directly, validate it, and reload via `SIGHUP` or service
+restart (reinstalling is unnecessary):
 
 ```bash
 PYTHONPATH=src python -m kamvas_bridge config validate
-PYTHONPATH=src python -m kamvas_bridge service restart
+kill -HUP "$(systemctl --user show -p MainPID --value kamvas-bridge.service)"
+# or: PYTHONPATH=src python -m kamvas_bridge service restart
 ```
 
 Shortcut parsing is case-insensitive and accepts zero or more of `ctrl`,
-`shift`, `alt`, and `super`, followed by one normal key, such as `ctrl+c`,
-`ctrl+shift+z`, `alt+tab`, `shift+x`, `[`, `]`, `space`, `escape`, `enter`,
-`delete`, or `f5`. Special actions are `disabled`, `scroll_up`, `scroll_down`,
-`scroll_left`, `scroll_right`, `zoom_in`, and `zoom_out`.
+`shift`, `alt`, and `super`, followed by one normal key (e.g. `ctrl+c`,
+`ctrl+shift+z`, `alt+tab`, `[`, `]`, `space`, `escape`, `enter`, `delete`,
+`f5`). Additional actions:
 
-`zoom_in` emits a complete `Ctrl+Shift+=` press/release sequence and `zoom_out`
-emits `Ctrl+-`. A separate, narrowly capable virtual keyboard is used instead
-of turning the virtual pointer into a combined input device. Configuration
-cannot execute shell commands, scripts, timed macros, or arbitrary programs.
+- Scroll and modifier+scroll: `scroll_up`, `scroll_down`, `scroll_left`,
+  `scroll_right`, `ctrl+scroll_up`, `ctrl+scroll_down` (also `shift+`/`alt+`).
+- Mouse clicks: `middle_click`, `right_click`.
+- Zoom shortcuts: `zoom_in` (`Ctrl+Shift+=`), `zoom_out` (`Ctrl+-`).
+- Hold actions (buttons only): `hold:space`, `hold:alt`, `hold:shift`,
+  `hold:ctrl`, `hold:middle_click`, `hold:right_click` (safely released on
+  disconnect, `SIGTERM`, `SIGHUP`, and shutdown).
+- Dial mode cycling (buttons only): `cycle_top_dial`, `cycle_bottom_dial`.
+- `disabled`: consume the control without emitting an event.
+
+Configuration cannot execute shell commands, scripts, timed macros, or
+arbitrary programs. While running, the daemon publishes a user-private (`0600`)
+read-only status snapshot at `$XDG_RUNTIME_DIR/kamvas-bridge/state.json`.
 
 ## Manual development mode
 

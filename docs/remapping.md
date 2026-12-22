@@ -7,7 +7,7 @@ remapper.
 ```text
 physical evdev event
   -> logical button/dial direction
-  -> action selected from config.toml
+  -> action selected from config.toml (+ mutable RuntimeState for holds/modes/step)
   -> separate uinput pointer or keyboard
   -> compositor/application
 ```
@@ -30,19 +30,26 @@ PYTHONPATH=src python -m kamvas_bridge config path
 PYTHONPATH=src python -m kamvas_bridge config validate
 ```
 
-After editing the file, reload it by restarting the existing user service:
+### Live reload (`SIGHUP`)
+
+After editing `config.toml`, you can reload the running daemon without
+restarting it by sending `SIGHUP` (or restarting the systemd user service):
 
 ```bash
-PYTHONPATH=src python -m kamvas_bridge service restart
+kill -HUP "$(systemctl --user show -p MainPID --value kamvas-bridge.service)"
 ```
 
-Live file watching is intentionally outside this iteration.
+On `SIGHUP`:
+- the file is re-read and validated via `parse_config`;
+- if invalid, an error is logged and the previous valid configuration stays active;
+- if valid, all currently held virtual keys/buttons are released (`release_all()`),
+  the new configuration is swapped in atomically, and out-of-range dial mode
+  indices reset to `0`.
 
-## Buttons
+## Buttons (physically confirmed)
 
-The five side buttons were observed from top to bottom as `BTN_0` through
-`BTN_4`. The two dial-center buttons are `BTN_5` and `BTN_6`; the hardware
-evidence does not yet identify which center corresponds to which number.
+All side buttons, dial-center buttons, and dial rotation events arrive on the
+same `HUION Huion Tablet_GS1333 Keypad` evdev interface.
 
 | Control | evdev code | Scan code | Default |
 | --- | ---: | --- | --- |
@@ -51,62 +58,101 @@ evidence does not yet identify which center corresponds to which number.
 | Third side button (`BTN_2`) | 258 | `90003` | `disabled` |
 | Fourth side button (`BTN_3`) | 259 | `90004` | `disabled` |
 | Bottom side button (`BTN_4`) | 260 | `90005` | `disabled` |
-| One dial-center button (`BTN_5`) | 261 | `90006` | `disabled` |
-| Other dial-center button (`BTN_6`) | 262 | `90007` | `disabled` |
+| Top dial center button (`BTN_5`) | 261 | `90006` | `cycle_top_dial` |
+| Bottom dial center button (`BTN_6`) | 262 | `90007` | `cycle_bottom_dial` |
 
-Only a physical press (`value=1`) invokes a shortcut. Release and repeat events
-are ignored, so one press creates one complete shortcut. `BTN_STYLUS` is left
-untouched.
+- Normal shortcuts, mouse clicks, and mode switches fire once on press (`value=1`).
+  Release (`value=0`) and autorepeat (`value=2`) events are ignored.
+- Hold actions (`hold:space`, `hold:alt`, `hold:shift`, `hold:ctrl`,
+  `hold:middle_click`, `hold:right_click`) press on `value=1`, release on
+  `value=0`, and ignore autorepeat (`value=2`). Active holds are tracked with
+  reference counting in `RuntimeState` and released automatically on device
+  disconnect, `SIGTERM`/`SIGINT`, `SIGHUP`, and shutdown.
+- `BTN_STYLUS` is left untouched.
 
-## Dials
+## Dials and modes (physically confirmed)
 
-| Source event | Logical control | Default action |
-| --- | --- | --- |
-| positive `REL_WHEEL` | top clockwise | `scroll_up` |
-| negative `REL_WHEEL` | top counterclockwise | `scroll_down` |
-| positive `REL_HWHEEL` | bottom clockwise | `zoom_in` |
-| negative `REL_HWHEEL` | bottom counterclockwise | `zoom_out` |
-| `REL_WHEEL_HI_RES` | companion event | ignored |
-| `REL_HWHEEL_HI_RES` | companion event | ignored |
+| Source event | Code | Logical control | Default modes |
+| --- | ---: | --- | --- |
+| `REL_WHEEL` `value=+1` | 8 | top dial clockwise | Mode 1 (`Scroll`): `scroll_up`; Mode 2 (`Zoom`): `ctrl+scroll_up` |
+| `REL_WHEEL` `value=-1` | 8 | top dial counterclockwise | Mode 1 (`Scroll`): `scroll_down`; Mode 2 (`Zoom`): `ctrl+scroll_down` |
+| `REL_HWHEEL` `value=+1` | 6 | bottom dial clockwise | Mode 1 (`Zoom`): `zoom_in`; Mode 2 (`Brush Size`): `]` |
+| `REL_HWHEEL` `value=-1` | 6 | bottom dial counterclockwise | Mode 1 (`Zoom`): `zoom_out`; Mode 2 (`Brush Size`): `[` |
+| `REL_WHEEL_HI_RES` | 11 | companion event | ignored |
+| `REL_HWHEEL_HI_RES` | 12 | companion event | ignored |
 
-The top defaults preserve the exact sign used by the already physically tested
-pass-through implementation. The labels may therefore differ from a preferred
-physical rotation direction; users can swap the two TOML values without code
-changes.
+Both simple `[top_dial]`/`[bottom_dial]` tables and multi-mode lists
+`[[top_dial.modes]]`/`[[bottom_dial.modes]]` are supported:
 
-HI_RES events remain ignored. Each detent therefore invokes only one action,
-not both its normal and high-resolution reports.
+```toml
+[notifications]
+enabled = true
+
+[buttons]
+BTN_0 = "ctrl+z"
+BTN_1 = "hold:space"
+BTN_5 = "cycle_top_dial"
+BTN_6 = "cycle_bottom_dial"
+
+[[top_dial.modes]]
+name = "Scroll"
+clockwise = "scroll_up"
+counterclockwise = "scroll_down"
+step = 1
+
+[[top_dial.modes]]
+name = "Zoom"
+clockwise = "ctrl+scroll_up"
+counterclockwise = "ctrl+scroll_down"
+step = 1
+```
+
+- `step` (optional integer `>= 1`, default `1`) divides dial ticks so one action
+  fires every `step` detents. The accumulator resets whenever rotation direction
+  reverses, the mode cycles, or config reloads.
+- If a dial defines only one mode (including simple `[top_dial]`/`[bottom_dial]`
+  tables), `cycle_top_dial` / `cycle_bottom_dial` is a silent no-op.
+- When `[notifications] enabled = true` and a multi-mode dial cycles, a
+  lightweight desktop notification is sent via `notify-send` (with replace-id
+  when supported). Missing `notify-send` or notification daemons fail silently.
+- HI_RES companion events remain ignored so each physical detent fires only once.
+
+## Live inspection (`identify`)
+
+Inspect raw evdev codes, values, and mapped actions without grabbing the device:
+
+```bash
+PYTHONPATH=src python -m kamvas_bridge identify
+```
 
 ## Actions and virtual devices
 
-Special actions are:
+Special actions:
 
 ```text
 disabled
 scroll_up  scroll_down  scroll_left  scroll_right
-zoom_in    zoom_out
+ctrl+scroll_up  ctrl+scroll_down  shift+scroll_*  alt+scroll_*
+middle_click  right_click
+zoom_in  zoom_out
+cycle_top_dial  cycle_bottom_dial
+hold:<key|modifier|middle_click|right_click>
 ```
 
-Other strings are parsed as a small generic keyboard chord: any reasonable
-combination of `ctrl`, `shift`, `alt`, and `super`, plus exactly one supported
-normal key. Parsing is case-insensitive. Letters, digits, `F1`–`F12`, common
-navigation keys, bracket/punctuation keys (`[`, `]`, `,`, `.`, `/`, `\`, `;`,
-`'`, `` ` ``), and names including `space`, `escape`, `enter`, `tab`,
-`backspace`, `delete`, `minus`, and `equal` are supported.
+Other strings are parsed as a bounded keyboard chord: zero or more of `ctrl`,
+`shift`, `alt`, and `super`, plus one supported normal key.
 
-The pointer device exposes only pointer/scroll capabilities. A separate
-`kamvas-bridge Virtual Keyboard` exposes the finite set of keyboard keys the
-parser accepts. For each keyboard action, modifiers and the key are pressed in
-order, synchronized, released in reverse order, and synchronized again. The
-release path runs even if emission is interrupted.
+The virtual pointer exposes `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`, `REL_X`,
+`REL_Y`, `REL_WHEEL`, and `REL_HWHEEL`. A separate `kamvas-bridge Virtual Keyboard`
+exposes the bounded set of keyboard keys. For modifier+scroll actions, modifiers
+are reference-counted with active `hold:` modifiers and flushed in order:
+keyboard press + `syn` → pointer scroll + `syn` → keyboard release (in `finally`) + `syn`.
 
-No configured string is passed to a shell. Multiple normal keys, unknown keys,
-unknown tables/settings, malformed TOML, arbitrary commands, and scripts are
-rejected with a location-specific error.
+No configured string is passed to a shell.
 
-## Hardware status
+## Runtime state file
 
-The upstream button codes, both dial event streams, top-dial virtual pointer
-scrolling, configurable BTN shortcut output, separate virtual keyboard, and
-default bottom-dial zoom have all been confirmed on physical GS1333 hardware
-running CachyOS + Wayland.
+While running, the remapper atomically writes a user-private (`0600`) read-only
+JSON snapshot to `$XDG_RUNTIME_DIR/kamvas-bridge/state.json` containing the
+daemon PID, connected keypad paths, and active dial modes. The file is removed
+on clean shutdown.
