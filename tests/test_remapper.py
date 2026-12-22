@@ -98,7 +98,7 @@ class RemapperTests(unittest.TestCase):
         self.assertIsNone(translator.translate(EV_KEY, BTN_0, 2))
 
     def test_disabled_buttons_are_consumed_without_output_action(self) -> None:
-        invocation = EventTranslator().translate(EV_KEY, BTN_6, 1)
+        invocation = EventTranslator().translate(EV_KEY, BTN_1, 1)
 
         self.assertIsNotNone(invocation)
         assert invocation is not None

@@ -80,10 +80,18 @@ class KeyboardShortcutAction:
     key_codes: tuple[int, ...]
 
 
+DialName = Literal["top_dial", "bottom_dial"]
+
+
 @dataclass(frozen=True, slots=True)
 class HoldAction:
     target: Literal["keyboard", "pointer"]
     codes: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CycleDialModeAction:
+    dial: DialName
 
 
 Action = (
@@ -92,6 +100,7 @@ Action = (
     | MouseClickAction
     | KeyboardShortcutAction
     | HoldAction
+    | CycleDialModeAction
 )
 
 
@@ -311,6 +320,8 @@ _SPECIAL_ACTIONS: dict[str, Action] = {
     "right_click": MouseClickAction(BTN_RIGHT),
     "zoom_in": KeyboardShortcutAction((KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_EQUAL)),
     "zoom_out": KeyboardShortcutAction((KEY_LEFTCTRL, KEY_MINUS)),
+    "cycle_top_dial": CycleDialModeAction("top_dial"),
+    "cycle_bottom_dial": CycleDialModeAction("bottom_dial"),
 }
 
 

@@ -8,6 +8,7 @@ from kamvas_bridge.actions import (
     ActionEmitter,
     ActionError,
     ActionInvocation,
+    CycleDialModeAction,
     DisabledAction,
     HoldAction,
     KEY_EQUAL,
@@ -322,6 +323,15 @@ class ActionTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(ActionError):
                     parse_action(invalid)
+
+    def test_parses_and_formats_cycle_dial_actions(self) -> None:
+        top = parse_action("cycle_top_dial")
+        bottom = parse_action("cycle_bottom_dial")
+
+        self.assertEqual(top, CycleDialModeAction("top_dial"))
+        self.assertEqual(bottom, CycleDialModeAction("bottom_dial"))
+        self.assertEqual(format_action(top), "cycle_top_dial")
+        self.assertEqual(format_action(bottom), "cycle_bottom_dial")
 
 
 if __name__ == "__main__":

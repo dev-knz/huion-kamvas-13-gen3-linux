@@ -25,14 +25,19 @@ class ConfigTests(unittest.TestCase):
 
         self.assertEqual(tuple(config.buttons), BUTTON_NAMES)
         self.assertEqual(config.buttons["BTN_0"], parse_action("ctrl+z"))
-        for name in BUTTON_NAMES[1:]:
+        for name in ("BTN_1", "BTN_2", "BTN_3", "BTN_4"):
             self.assertIsInstance(config.buttons[name], DisabledAction)
+        self.assertEqual(config.buttons["BTN_5"], parse_action("cycle_top_dial"))
+        self.assertEqual(config.buttons["BTN_6"], parse_action("cycle_bottom_dial"))
+        self.assertTrue(config.notifications.enabled)
         self.assertEqual(config.top_dial.clockwise, ScrollAction(8, 1))
         self.assertEqual(config.top_dial.counterclockwise, ScrollAction(8, -1))
+        self.assertEqual(len(config.top_dial.modes), 2)
         self.assertEqual(config.bottom_dial.clockwise, parse_action("zoom_in"))
         self.assertEqual(
             config.bottom_dial.counterclockwise, parse_action("zoom_out")
         )
+        self.assertEqual(len(config.bottom_dial.modes), 2)
 
     def test_partial_toml_overrides_merge_with_defaults(self) -> None:
         config = parse_config(
@@ -48,7 +53,9 @@ clockwise = "scroll_right"
 
         self.assertEqual(config.buttons["BTN_1"], parse_action("ctrl+shift+z"))
         self.assertIsInstance(config.buttons["BTN_4"], KeyboardShortcutAction)
-        self.assertIsInstance(config.buttons["BTN_6"], DisabledAction)
+        self.assertIsInstance(config.buttons["BTN_2"], DisabledAction)
+        self.assertEqual(config.buttons["BTN_6"], parse_action("cycle_bottom_dial"))
+        self.assertEqual(len(config.bottom_dial.modes), 1)
         self.assertEqual(config.bottom_dial.clockwise, parse_action("scroll_right"))
         self.assertEqual(
             config.bottom_dial.counterclockwise, parse_action("zoom_out")
@@ -110,6 +117,68 @@ clockwise = "scroll_right"
 
         with self.assertRaisesRegex(ConfigError, "only supported on buttons"):
             parse_config('[top_dial]\nclockwise = "hold:space"\n')
+
+    def test_parses_multimode_dials_step_and_notifications(self) -> None:
+        config = parse_config(
+            """
+[notifications]
+enabled = false
+
+[buttons]
+BTN_5 = "cycle_top_dial"
+BTN_6 = "cycle_bottom_dial"
+
+[[top_dial.modes]]
+name = "Scroll"
+clockwise = "scroll_up"
+counterclockwise = "scroll_down"
+step = 2
+
+[[top_dial.modes]]
+name = "Zoom"
+clockwise = "ctrl+scroll_up"
+counterclockwise = "ctrl+scroll_down"
+
+[[bottom_dial.modes]]
+name = "Brush Size"
+clockwise = "]"
+counterclockwise = "["
+step = 3
+"""
+        )
+
+        self.assertFalse(config.notifications.enabled)
+        self.assertEqual(len(config.top_dial.modes), 2)
+        self.assertEqual(config.top_dial.modes[0].name, "Scroll")
+        self.assertEqual(config.top_dial.modes[0].step, 2)
+        self.assertEqual(config.top_dial.modes[1].name, "Zoom")
+        self.assertEqual(config.top_dial.modes[1].step, 1)
+        self.assertEqual(
+            config.top_dial.modes[1].clockwise, parse_action("ctrl+scroll_up")
+        )
+        self.assertEqual(len(config.bottom_dial.modes), 1)
+        self.assertEqual(config.bottom_dial.modes[0].step, 3)
+
+    def test_rejects_invalid_multimode_step_and_mixed_dial_syntax(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "cannot mix 'modes'"):
+            parse_config(
+                """
+[top_dial]
+clockwise = "scroll_up"
+[[top_dial.modes]]
+name = "Scroll"
+clockwise = "scroll_up"
+counterclockwise = "scroll_down"
+"""
+            )
+        with self.assertRaisesRegex(ConfigError, "integer >= 1"):
+            parse_config('[top_dial]\nclockwise = "scroll_up"\ncounterclockwise = "scroll_down"\nstep = 0\n')
+        with self.assertRaisesRegex(ConfigError, "integer >= 1"):
+            parse_config('[top_dial]\nclockwise = "scroll_up"\ncounterclockwise = "scroll_down"\nstep = true\n')
+        with self.assertRaisesRegex(ConfigError, "boolean"):
+            parse_config('[notifications]\nenabled = "yes"\n')
+        with self.assertRaisesRegex(ConfigError, "only supported on buttons"):
+            parse_config('[top_dial]\nclockwise = "cycle_top_dial"\ncounterclockwise = "scroll_down"\n')
 
 
 if __name__ == "__main__":

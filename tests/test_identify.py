@@ -45,7 +45,7 @@ class IdentifyTests(unittest.TestCase):
         )
         self.assertEqual(
             center,
-            "/dev/input/event12  EV_KEY  BTN_5 (261)  value=1 (press)  -> disabled",
+            "/dev/input/event12  EV_KEY  BTN_5 (261)  value=1 (press)  -> cycle_top_dial",
         )
 
     def test_formats_dial_events_and_filters_hi_res_by_default(self) -> None:
