@@ -269,6 +269,45 @@ Configuration cannot execute shell commands, scripts, timed macros, or
 arbitrary programs. While running, the daemon publishes a user-private (`0600`)
 read-only status snapshot at `$XDG_RUNTIME_DIR/kamvas-bridge/state.json`.
 
+## Optional desktop GUI (`PySide6`)
+
+An optional graphical panel is available without adding any Qt dependency to the
+background daemon or CLI commands.
+
+On Arch Linux / CachyOS, prefer the system package so Qt is not duplicated
+inside a Python virtual environment:
+
+```bash
+sudo pacman -S python-pyside6
+```
+
+On other distributions (or inside an isolated environment when not using system
+Qt), install the optional `gui` extra from `pyproject.toml`:
+
+```bash
+pip install '.[gui]'
+```
+
+Launch the panel (or start minimized to the system tray):
+
+```bash
+PYTHONPATH=src python -m kamvas_bridge gui
+PYTHONPATH=src python -m kamvas_bridge gui --minimized
+```
+
+The GUI provides:
+
+- an interactive Kamvas 13 Gen 3 layout to edit `BTN_0`–`BTN_6`, `top_dial`, and
+  `bottom_dial` modes, `step` divisors, and desktop OSD notifications;
+- atomic `config.toml` saving with live `SIGHUP` reload (note: saving through
+  the GUI rewrites `config.toml` cleanly and may remove manual comments);
+- display output discovery for Hyprland (`hyprctl -j monitors`) and niri
+  (`niri msg outputs`);
+- live `doctor` diagnostics and a read-only `ABS_PRESSURE` pen meter (strictly
+  without `evdev` `grab()`, active only while the Diagnostics tab is open);
+- a system tray icon showing active dial modes from `state.json` where quitting
+  closes only the GUI and keeps `kamvas-bridge.service` running.
+
 ## Manual development mode
 
 The manual command remains available. Disable the automatic instance first so
@@ -416,7 +455,9 @@ or Linux input device.
 ## Scope
 
 Only the Huion Kamvas 13 Gen 3 / GS1333 (`256c:2008`) is supported. Per-app
-profiles, arbitrary macros/commands and a GUI are not implemented.
+profiles, arbitrary shell macros/commands, and global stylus pressure curves via
+`uinput` interception are intentionally not implemented. The desktop GUI is
+optional and decoupled from the headless daemon.
 
 ## License
 
